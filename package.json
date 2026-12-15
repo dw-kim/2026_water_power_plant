@@ -1,0 +1,20 @@
+{
+  "name": "chungju-hydro-twin",
+  "private": true,
+  "version": "0.1.0",
+  "description": "충주댐 수력발전소 3D 디지털트윈 웹서비스",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,web -c cyan,magenta \"npm run dev -w @hydro/server\" \"npm run dev -w @hydro/web\"",
+    "dev:web": "npm run dev -w @hydro/web",
+    "dev:server": "npm run dev -w @hydro/server",
+    "build": "npm run build -w @hydro/web",
+    "typecheck": "npm run typecheck -w @hydro/web && npm run typecheck -w @hydro/server"
+  },
+  "devDependencies": {
+    "concurrently": "^9.2.0"
+  }
+}
