@@ -22,6 +22,16 @@ npm run dev        # 데이터 서버(:8787) + 웹(:5173) 동시 실행
 | `npm run build` | 웹 정적 빌드 (`apps/web/dist`) |
 | `npm run typecheck` | 전체 타입 검사 |
 
+## GitHub Pages 배포
+
+`main` 브랜치에 푸시하면 `.github/workflows/deploy-pages.yml`이 웹을 빌드해 GitHub Pages에 올립니다.
+
+1. 저장소 **Settings → Pages → Build and deployment → Source**를 **GitHub Actions**로 바꿉니다. (처음 한 번만)
+2. `main`에 푸시하거나 Actions 탭에서 워크플로를 직접 실행합니다.
+3. 배포 주소: `https://<계정>.github.io/<저장소>/`
+
+Pages에는 데이터 서버가 없으므로 `VITE_STATIC=true`로 빌드해 브라우저 안의 시뮬레이터로 동작합니다. 외부에 데이터 서버를 띄웠다면 `VITE_WS_URL=wss://서버주소/ws`를 지정해 빌드하면 그 서버에 접속합니다. 하위 경로는 `BASE_PATH`로 지정합니다.
+
 ## 구조
 
 ```

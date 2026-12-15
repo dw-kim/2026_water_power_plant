@@ -1,6 +1,10 @@
 import { useSyncExternalStore } from 'react';
 import { HydroSimulator, type ClientMessage, type PlantSnapshot, type ServerMessage } from '@hydro/shared';
 
+/** 빌드 옵션: VITE_STATIC=true → 서버 없이 로컬 시뮬레이터, VITE_WS_URL → 외부 데이터 서버 주소 */
+const STATIC = import.meta.env.VITE_STATIC === 'true' && !import.meta.env.VITE_WS_URL;
+const WS_URL: string | undefined = import.meta.env.VITE_WS_URL;
+
 export type ConnectionMode = 'connecting' | 'live' | 'local';
 
 const HISTORY = 300;
@@ -44,7 +48,12 @@ class DataSource {
   }
 
   private connect() {
-    const url = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+    // 정적 배포(GitHub Pages 등)에서는 데이터 서버가 없으므로 바로 브라우저 시뮬레이터 사용
+    if (STATIC) {
+      this.fallback();
+      return;
+    }
+    const url = WS_URL || `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
     let opened = false;
     let ws: WebSocket;
     try {
@@ -90,9 +99,10 @@ class DataSource {
       this.localTimer = window.setInterval(() => this.push(this.localSim!.step(1)), 1000);
       this.push(this.localSim.step(1));
     }
-    window.setTimeout(() => {
-      if (!this.ws) this.connect();
-    }, 10000);
+    if (!STATIC)
+      window.setTimeout(() => {
+        if (!this.ws) this.connect();
+      }, 10000);
   }
 
   private stopLocal() {
