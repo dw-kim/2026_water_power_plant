@@ -2,7 +2,7 @@
   "name": "chungju-hydro-twin",
   "private": true,
   "version": "0.1.0",
-  "description": "충주댐 수력발전소 3D 디지털트윈 웹서비스",
+  "description": "수력발전소 3D 디지털트윈 웹서비스 (충주댐·소양강댐)",
   "workspaces": [
     "packages/*",
     "apps/*"

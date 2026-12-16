@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
-import { FAULT_LABEL, PLANT, type FaultKind, type PlantSnapshot } from '@hydro/shared';
+import { FAULT_LABEL, type FaultKind, type PlantSnapshot } from '@hydro/shared';
+import { PLANT } from '../site';
 import { PlantScene, VIEWS, type ViewName } from './PlantScene';
 import { UnitPanel } from '../ui/UnitPanel';
 import { TrendChart } from '../ui/TrendChart';
 import { AlarmPanel } from '../ui/AlarmPanel';
-import { dataSource } from '../data/source';
+import { currentSource } from '../data/source';
 import { STATUS_LABEL, fmt, unitColor, unitLevel } from '../ui/format';
 
 interface Props {
@@ -18,7 +19,7 @@ export function PlantView({ snapshot, history, onBack }: Props) {
   const sceneRef = useRef<PlantScene | null>(null);
   const [selected, setSelected] = useState<number>(1);
   const [fault, setFault] = useState<FaultKind>('bearing');
-  const [dispatch, setDispatch] = useState<number>(() => dataSource.snapshot?.dispatchTarget ?? 300);
+  const [dispatch, setDispatch] = useState<number>(() => currentSource().snapshot?.dispatchTarget ?? PLANT.sim.initialDispatch);
 
   useEffect(() => {
     const scene = new PlantScene(el.current!, {
@@ -29,7 +30,8 @@ export function PlantView({ snapshot, history, onBack }: Props) {
     });
     sceneRef.current = scene;
     scene.setInsets(294, 446, 150);
-    if (dataSource.snapshot) scene.update(dataSource.snapshot);
+    const snap = currentSource().snapshot;
+    if (snap) scene.update(snap);
     return () => scene.dispose();
   }, []);
 
@@ -66,7 +68,7 @@ export function PlantView({ snapshot, history, onBack }: Props) {
                     <small> / {PLANT.unit.capacity} MW</small>
                   </div>
                   <div className="uc-bar">
-                    <i style={{ width: `${u.activePower}%`, background: color }} />
+                    <i style={{ width: `${(u.activePower / PLANT.unit.capacity) * 100}%`, background: color }} />
                   </div>
                   <div className="uc-sub">
                     {fmt(u.rpm, 1)} rpm · GV {fmt(u.guideVane, 0)}% · {fmt(u.flow, 0)} m³/s
@@ -92,9 +94,9 @@ export function PlantView({ snapshot, history, onBack }: Props) {
           <label className="field">
             <span>KPX 급전지시 (MW)</span>
             <div className="inline">
-              <input type="range" min={0} max={400} step={10} value={dispatch} onChange={(e) => setDispatch(Number(e.target.value))} />
+              <input type="range" min={0} max={PLANT.totalCapacity} step={10} value={dispatch} onChange={(e) => setDispatch(Number(e.target.value))} />
               <b>{dispatch}</b>
-              <button onClick={() => dataSource.send({ type: 'dispatch', mw: dispatch })}>지시</button>
+              <button onClick={() => currentSource().send({ type: 'dispatch', mw: dispatch })}>지시</button>
             </div>
           </label>
           <label className="field">
@@ -107,7 +109,7 @@ export function PlantView({ snapshot, history, onBack }: Props) {
                   </option>
                 ))}
               </select>
-              <button className="danger" onClick={() => dataSource.send({ type: 'inject', unit: selected, fault })}>
+              <button className="danger" onClick={() => currentSource().send({ type: 'inject', unit: selected, fault })}>
                 주입
               </button>
             </div>

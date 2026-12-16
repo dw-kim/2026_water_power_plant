@@ -1,5 +1,5 @@
 /**
- * 충주댐 수력발전소 물리 기반 가상 데이터 시뮬레이터
+ * 수력발전소 물리 기반 가상 데이터 시뮬레이터 (사이트 제원은 PlantConfig로 주입)
  *
  * 실제 SCADA 연동 전 단계에서 그럴듯한 실시간 데이터를 만들어 냅니다.
  *  - 출력 P = ρ·g·Q·H·η  (수차효율 η는 가이드베인 개도의 함수)
@@ -8,15 +8,13 @@
  *  - 베어링/권선 온도는 1차 지연, 부분부하 영역의 진동·압력맥동 증가, 부하차단 시 수격압·과속 재현
  *  - 이상 이벤트(베어링 과열·진동 증가·캐비테이션·권선 과열·부하차단) 주입 가능
  */
-import { PLANT } from './plant';
-import { PLANT_TAGS, UNIT_TAGS, levelOf } from './tags';
+import { SITES, type PlantConfig } from './plant';
+import { buildTags, levelOf, type PlantTags } from './tags';
 import type { Alarm, FaultKind, PlantEvent, PlantSnapshot, UnitData, UnitStatus } from './types';
 
 const G = 9.81;
-const U = PLANT.unit;
-const RATED_RPM = U.ratedSpeed;
-const HEAD_LOSS_K = 5.9e-5; // 손실수두 계수 (h = kQ²)
 const GEN_EFF = 0.985;
+type UnitSpec = PlantConfig['unit'];
 
 const FAULT_LABEL: Record<FaultKind, string> = {
   bearing: '스러스트 베어링 윤활 불량 (온도 상승)',
@@ -33,28 +31,28 @@ const noise = (amp: number) => (Math.random() * 2 - 1) * amp;
 const bell = (x: number, c: number, w: number) => Math.exp(-(((x - c) / w) ** 2));
 
 /** 수차 효율 곡선 (가이드베인 개도 %) */
-export function turbineEfficiency(gv: number): number {
+export function turbineEfficiency(U: UnitSpec, gv: number): number {
   if (gv <= U.noLoadGV) return 0;
   return 0.94 * (1 - Math.exp(-(gv - U.noLoadGV) / 10)) * (1 - 0.35 * ((gv - 85) / 100) ** 2);
 }
-export function unitFlow(gv: number, head: number): number {
+export function unitFlow(U: UnitSpec, gv: number, head: number): number {
   return U.maxFlow * (gv / 100) * Math.sqrt(Math.max(head, 1) / U.ratedHead);
 }
-export function unitPower(gv: number, grossHead: number): { p: number; q: number; h: number } {
-  let q = unitFlow(gv, grossHead);
-  let h = grossHead - HEAD_LOSS_K * q * q;
-  q = unitFlow(gv, h);
-  h = grossHead - HEAD_LOSS_K * q * q;
-  return { p: (G * q * h * turbineEfficiency(gv) * GEN_EFF) / 1000, q, h };
+export function unitPower(U: UnitSpec, gv: number, grossHead: number): { p: number; q: number; h: number } {
+  let q = unitFlow(U, gv, grossHead);
+  let h = grossHead - U.headLossK * q * q;
+  q = unitFlow(U, gv, h);
+  h = grossHead - U.headLossK * q * q;
+  return { p: (G * q * h * turbineEfficiency(U, gv) * GEN_EFF) / 1000, q, h };
 }
 /** 목표 출력에 필요한 가이드베인 개도 (이분법) */
-function gvForPower(mw: number, grossHead: number): number {
+function gvForPower(U: UnitSpec, mw: number, grossHead: number): number {
   if (mw <= 0) return U.noLoadGV;
   let lo: number = U.noLoadGV;
   let hi: number = 100;
   for (let i = 0; i < 30; i++) {
     const mid = (lo + hi) / 2;
-    if (unitPower(mid, grossHead).p < mw) lo = mid;
+    if (unitPower(U, mid, grossHead).p < mw) lo = mid;
     else hi = mid;
   }
   return (lo + hi) / 2;
@@ -90,7 +88,10 @@ class UnitModel {
   fault: FaultState | null = null;
   last: UnitData;
 
-  constructor(public id: number) {
+  constructor(
+    public id: number,
+    private U: UnitSpec,
+  ) {
     this.energy = 0;
     this.last = this.compose(0, 0, 0, 60, 70);
   }
@@ -118,6 +119,8 @@ class UnitModel {
   }
 
   step(dt: number, grossHead: number, gridF: number, upstream: number): UnitData {
+    const U = this.U;
+    const RATED_RPM = U.ratedSpeed;
     this.phaseTime += dt;
     if (this.lockout > 0) this.lockout -= dt;
     if (this.fault) this.fault.elapsed += dt;
@@ -133,7 +136,7 @@ class UnitModel {
         gvTarget = this.phaseTime < 8 ? 0 : this.rpm < RATED_RPM * 0.9 ? 15 : U.noLoadGV + 0.6;
         break;
       case 'RUNNING':
-        gvTarget = gvForPower(Math.min(this.setpoint, U.capacity), grossHead);
+        gvTarget = gvForPower(U, Math.min(this.setpoint, U.capacity), grossHead);
         break;
       case 'STOPPING':
         if (this.tripped) {
@@ -151,7 +154,7 @@ class UnitModel {
     const gvSpeed = dGv / dt;
 
     // ── 수력 ────────────────────────────────────────
-    const hyd = unitPower(this.gv, grossHead);
+    const hyd = unitPower(U, this.gv, grossHead);
     const flow = this.gv > 0.2 ? hyd.q : 0;
     const head = this.gv > 0.2 ? hyd.h : grossHead;
     let power = 0;
@@ -225,7 +228,7 @@ class UnitModel {
     // 수격압: 가이드베인이 빠르게 닫힐수록 압력 상승
     this.spike = lag(this.spike, 0, 3, dt) + Math.max(0, -gvSpeed) * 0.1 * dt;
     const staticHead = upstream - U.centerlineEL;
-    const penstockPressure = Math.max(0, (staticHead - HEAD_LOSS_K * flow * flow - (flow / 30) ** 2 / (2 * G)) * 0.0981 + this.spike + noise(0.04));
+    const penstockPressure = Math.max(0, (staticHead - U.headLossK * flow * flow - (flow / 30) ** 2 / (2 * G)) * 0.0981 + this.spike + noise(0.04));
     const pressurePulsation = Math.max(
       0,
       (flow > 1 ? 1.1 : 0.25) + (this.breaker ? 4.6 * bell(this.gv, 38, 10) : 0) + 7.5 * this.faultRamp('cavitation') + this.spike * 1.5 + noise(0.25),
@@ -264,7 +267,9 @@ class UnitModel {
   }
 
   private compose(power: number, flow: number, vibration: number, gridF: number, head: number, extra: Partial<UnitData> = {}): UnitData {
-    const eff = power > 0.5 ? turbineEfficiency(this.gv) * GEN_EFF * 100 : 0;
+    const U = this.U;
+    const RATED_RPM = U.ratedSpeed;
+    const eff = power > 0.5 ? turbineEfficiency(U, this.gv) * GEN_EFF * 100 : 0;
     return {
       id: this.id,
       status: this.status,
@@ -300,37 +305,59 @@ class UnitModel {
 }
 
 export interface SimulatorOptions {
+  /** 사이트 제원 (기본: 충주댐) */
+  plant?: PlantConfig;
   /** 자동 이상 이벤트 발생 여부 */
   autoFaults?: boolean;
   /** 자동 급전지시 변경 여부 */
   autoDispatch?: boolean;
 }
 
-const DISPATCH_LEVELS = [150, 210, 260, 300, 340, 385, 240];
+/** 자동 급전지시 단계 (총 설비용량 대비 비율) */
+const DISPATCH_RATIOS = [0.375, 0.525, 0.65, 0.75, 0.85, 0.9625, 0.6];
+
+/** 선택 가능한 배속 (실제 1초당 시뮬레이션 초) */
+export const SIM_SPEEDS = [1, 10, 60, 300] as const;
+export type SimSpeed = (typeof SIM_SPEEDS)[number];
 
 export class HydroSimulator {
+  readonly plant: PlantConfig;
+  readonly tags: PlantTags;
   private units: UnitModel[];
   private t = 0;
-  private upstream = 136.4;
-  private downstream = PLANT.tailwater.baseEL + 0.8;
-  private dispatchTarget = 300;
-  private spillTarget = 15;
+  private upstream: number;
+  private downstream: number;
+  private dispatchTarget: number;
+  private dispatchLevels: number[];
+  private spillTarget: number;
   private spillGate = 0;
   private nextDispatchAt = 200;
   private nextFaultAt = 150;
   private alarmsActive = new Map<string, Alarm>();
   private events: PlantEvent[] = [];
   private startTs = Date.now();
-  private opts: Required<SimulatorOptions>;
+  /** 배속: 실제 1초에 진행하는 시뮬레이션 초 */
+  private speed = 1;
+  private opts: Required<Omit<SimulatorOptions, 'plant'>>;
 
   constructor(opts: SimulatorOptions = {}) {
-    this.opts = { autoFaults: true, autoDispatch: true, ...opts };
-    this.units = Array.from({ length: U.count }, (_, i) => new UnitModel(i + 1));
+    const { plant = SITES.chungju, ...rest } = opts;
+    this.plant = plant;
+    this.tags = buildTags(plant);
+    const U = plant.unit;
+    const RATED_RPM = U.ratedSpeed;
+    this.opts = { autoFaults: true, autoDispatch: true, ...rest };
+    this.upstream = plant.sim.initialUpstream;
+    this.downstream = plant.tailwater.baseEL + 0.8;
+    this.dispatchTarget = plant.sim.initialDispatch;
+    this.spillTarget = plant.sim.initialSpill ?? 15;
+    this.dispatchLevels = DISPATCH_RATIOS.map((r) => Math.round((plant.totalCapacity * r) / 5) * 5);
+    this.units = Array.from({ length: U.count }, (_, i) => new UnitModel(i + 1, U));
     // 금일 누적 발전량 초기값 (오전 운전분 가정)
-    const base = [742.3, 718.9, 655.1, 210.4];
-    this.units.forEach((u, i) => (u.energy = base[i] ?? 0));
-    // 1~3호기 운전 상태로 초기화 후 정상상태까지 워밍업
-    for (const u of this.units.slice(0, 3)) {
+    this.units.forEach((u, i) => (u.energy = plant.sim.baseEnergy[i] ?? 0));
+    // 일부 호기를 운전 상태로 초기화 후 정상상태까지 워밍업
+    const nRun = plant.sim.initialRunning;
+    for (const u of this.units.slice(0, nRun)) {
       u.status = 'RUNNING';
       u.breaker = true;
       u.rpm = RATED_RPM;
@@ -340,7 +367,7 @@ export class HydroSimulator {
       u.guideB = 50;
       u.oilT = 42;
       u.statorT = 86;
-      u.runSeconds = 3600 * (3 - u.id);
+      u.runSeconds = 3600 * (nRun - u.id);
     }
     const saved = { ...this.opts };
     this.opts.autoFaults = false;
@@ -362,9 +389,24 @@ export class HydroSimulator {
   }
 
   setDispatch(mw: number) {
-    this.dispatchTarget = clamp(Math.round(mw), 0, PLANT.totalCapacity);
+    this.dispatchTarget = clamp(Math.round(mw), 0, this.plant.totalCapacity);
     this.nextDispatchAt = this.t + 240;
     this.log(null, 'dispatch', `KPX 급전지시 변경 → ${this.dispatchTarget} MW (수동)`);
+  }
+
+  /** 배속 변경 (1 · 10 · 60 · 300) */
+  setSpeed(speed: number) {
+    const s = SIM_SPEEDS.includes(speed as SimSpeed) ? speed : 1;
+    if (s === this.speed) return;
+    this.speed = s;
+    this.log(null, 'dispatch', `시뮬레이션 배속 변경 → ${s}s/s`);
+  }
+
+  /** 실제 경과 시간(realDt초) × 배속만큼 1초 단위로 진행하고 마지막 스냅샷을 반환 */
+  advance(realDt = 1): PlantSnapshot {
+    const n = Math.max(1, Math.round(realDt * this.speed));
+    for (let i = 0; i < n - 1; i++) this.step(1);
+    return this.step(1);
   }
 
   setSpill(opening: number) {
@@ -397,7 +439,7 @@ export class HydroSimulator {
 
     // 자동 급전지시
     if (this.opts.autoDispatch && t >= this.nextDispatchAt) {
-      const choices = DISPATCH_LEVELS.filter((v) => v !== this.dispatchTarget);
+      const choices = this.dispatchLevels.filter((v) => v !== this.dispatchTarget);
       this.dispatchTarget = choices[Math.floor(Math.random() * choices.length)];
       this.nextDispatchAt = t + 150 + Math.random() * 120;
       if (!silent) this.log(null, 'dispatch', `KPX 급전지시 수신 → ${this.dispatchTarget} MW`);
@@ -431,17 +473,20 @@ export class HydroSimulator {
     const totalFlow = unitData.reduce((s, d) => s + d.flow, 0);
     // 여수로: 수문 개도는 0.5%/s로 이동, 방류량 ∝ 개도 · √(월류수심)
     this.spillGate += clamp(this.spillTarget - this.spillGate, -0.5 * dt, 0.5 * dt);
-    const SP = PLANT.spillway;
-    const spillHead = Math.max(0, this.upstream - SP.crestEL) / (PLANT.reservoir.floodWL - SP.crestEL);
+    const P = this.plant;
+    const SP = P.spillway;
+    const spillHead = Math.max(0, this.upstream - SP.crestEL) / (P.reservoir.floodWL - SP.crestEL);
     const spillFlow = this.spillGate > 0.05 ? SP.capacity * (this.spillGate / 100) * Math.sqrt(spillHead) : 0;
-    const inflow = 320 + 90 * Math.sin((2 * Math.PI * t) / 5400) + 15 * Math.sin(t / 97);
-    this.upstream = clamp(this.upstream + ((inflow - totalFlow - spillFlow) * dt) / PLANT.reservoir.area, PLANT.reservoir.lowWL - 3, PLANT.reservoir.floodWL);
-    this.downstream = lag(this.downstream, PLANT.tailwater.baseEL + 0.0028 * totalFlow + 0.0009 * spillFlow + 0.05 * Math.sin(t / 23), 45, dt);
+    const inflow = P.sim.inflowMean + P.sim.inflowAmp * Math.sin((2 * Math.PI * t) / 5400) + (P.sim.inflowAmp / 6) * Math.sin(t / 97);
+    this.upstream = clamp(this.upstream + ((inflow - totalFlow - spillFlow) * dt) / P.reservoir.area, P.reservoir.lowWL - 3, P.reservoir.floodWL);
+    const TW = P.tailwater;
+    this.downstream = lag(this.downstream, TW.baseEL + TW.riseTurbine * totalFlow + TW.riseSpill * spillFlow + 0.05 * Math.sin(t / 23), 45, dt);
 
     const totalPower = unitData.reduce((s, d) => s + d.activePower, 0);
-    const vol = ((this.upstream - PLANT.dam.baseEL) / (PLANT.reservoir.floodWL - PLANT.dam.baseEL)) ** 2.6;
+    const vol = ((this.upstream - P.dam.baseEL) / (P.reservoir.floodWL - P.dam.baseEL)) ** 2.6;
 
     const snap: PlantSnapshot = {
+      site: P.id,
       ts: this.now(),
       upstreamLevel: this.upstream + noise(0.004),
       downstreamLevel: this.downstream + noise(0.01),
@@ -456,6 +501,7 @@ export class HydroSimulator {
       totalReactive: unitData.reduce((s, d) => s + d.reactivePower, 0),
       totalEnergy: unitData.reduce((s, d) => s + d.energy, 0),
       gridFrequency: gridF,
+      simSpeed: this.speed,
       units: unitData,
       alarms: [],
       events: this.events.slice(),
@@ -466,8 +512,9 @@ export class HydroSimulator {
 
   /** 급전지시에 맞춰 호기 기동/정지 및 출력 배분 */
   private commitUnits(silent: boolean) {
+    const U = this.plant.unit;
     const target = this.dispatchTarget;
-    const need = target <= 0 ? 0 : clamp(Math.ceil(target / 97), 1, U.count);
+    const need = target <= 0 ? 0 : clamp(Math.ceil(target / (U.capacity * 0.97)), 1, U.count);
     const online = this.units.filter((u) => u.status === 'RUNNING' || u.status === 'STARTING');
     const transitioning = this.units.some((u) => u.status === 'STARTING' || (u.status === 'STOPPING' && !u.tripped));
 
@@ -513,13 +560,13 @@ export class HydroSimulator {
         this.alarmsActive.set(id, a);
       } else prev.value = value;
     };
-    for (const meta of PLANT_TAGS) {
+    for (const meta of this.tags.plant) {
       const v = snap[meta.key] as number;
       check(null, meta.key, meta.label, meta.unit, levelOf(meta, v), v);
     }
     for (const d of snap.units) {
       if (d.status === 'STANDBY') continue;
-      for (const meta of UNIT_TAGS) {
+      for (const meta of this.tags.unit) {
         const v = d[meta.key] as number;
         check(d.id, meta.key, meta.label, meta.unit, levelOf(meta, v, d.status === 'RUNNING'), v);
       }

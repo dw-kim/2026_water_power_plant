@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react';
-import { HydroSimulator, type ClientMessage, type PlantSnapshot, type ServerMessage } from '@hydro/shared';
+import { HydroSimulator, SITES, SITE_IDS, type ClientMessage, type PlantSnapshot, type ServerMessage, type SiteId } from '@hydro/shared';
+import { SITE_ID } from '../site';
 
 /** 빌드 옵션: VITE_STATIC=true → 서버 없이 로컬 시뮬레이터, VITE_WS_URL → 외부 데이터 서버 주소 */
 const STATIC = import.meta.env.VITE_STATIC === 'true' && !import.meta.env.VITE_WS_URL;
@@ -10,7 +11,7 @@ export type ConnectionMode = 'connecting' | 'live' | 'local';
 const HISTORY = 300;
 
 /**
- * 실시간 데이터 소스
+ * 실시간 데이터 소스 (사이트마다 1개)
  *  1) 데이터 서버(WebSocket /ws)에 접속 → 'live'
  *  2) 접속 실패 시 브라우저 내장 시뮬레이터로 동작 → 'local' (10초마다 서버 재접속 시도)
  */
@@ -25,7 +26,7 @@ class DataSource {
   private localTimer: number | null = null;
   private version = 0;
 
-  constructor() {
+  constructor(readonly site: SiteId) {
     this.connect();
   }
 
@@ -53,7 +54,8 @@ class DataSource {
       this.fallback();
       return;
     }
-    const url = WS_URL || `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+    const base = WS_URL || `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`;
+    const url = `${base}${base.includes('?') ? '&' : '?'}site=${this.site}`;
     let opened = false;
     let ws: WebSocket;
     try {
@@ -90,13 +92,13 @@ class DataSource {
 
   private fallback() {
     if (!this.localSim) {
-      this.localSim = new HydroSimulator({ autoFaults: true, autoDispatch: true });
+      this.localSim = new HydroSimulator({ plant: SITES[this.site], autoFaults: true, autoDispatch: true });
       if (this.mode !== 'live') this.history = [];
     }
     this.mode = 'local';
     this.emit();
     if (this.localTimer === null) {
-      this.localTimer = window.setInterval(() => this.push(this.localSim!.step(1)), 1000);
+      this.localTimer = window.setInterval(() => this.push(this.localSim!.advance(1)), 1000);
       this.push(this.localSim.step(1));
     }
     if (!STATIC)
@@ -120,13 +122,35 @@ class DataSource {
     if (msg.type === 'dispatch') this.localSim.setDispatch(msg.mw);
     if (msg.type === 'inject') this.localSim.injectFault(msg.unit, msg.fault);
     if (msg.type === 'spill') this.localSim.setSpill(msg.opening);
+    if (msg.type === 'speed') this.localSim.setSpeed(msg.speed);
   }
 }
 
-export const dataSource = new DataSource();
+export const dataSources = Object.fromEntries(SITE_IDS.map((id) => [id, new DataSource(id)])) as Record<SiteId, DataSource>;
 
-/** 1초마다 갱신되는 최신 스냅샷 */
-export function usePlantData() {
-  useSyncExternalStore(dataSource.subscribe, dataSource.getVersion);
-  return { snapshot: dataSource.snapshot, history: dataSource.history, mode: dataSource.mode };
+/** 현재 선택된 사이트의 데이터 소스 */
+export const currentSource = () => dataSources[SITE_ID];
+
+let allVersion = 0;
+const allListeners = new Set<() => void>();
+for (const ds of Object.values(dataSources))
+  ds.subscribe(() => {
+    allVersion++;
+    allListeners.forEach((fn) => fn());
+  });
+const subscribeAll = (fn: () => void) => {
+  allListeners.add(fn);
+  return () => allListeners.delete(fn);
+};
+
+/** 전 사이트 실시간 데이터 (어느 사이트든 갱신되면 다시 그린다) */
+export function useAllPlantData() {
+  useSyncExternalStore(subscribeAll, () => allVersion);
+  return dataSources;
+}
+
+/** 현재 사이트 데이터 */
+export function plantData(site: SiteId = SITE_ID) {
+  const ds = dataSources[site];
+  return { snapshot: ds.snapshot, history: ds.history, mode: ds.mode };
 }

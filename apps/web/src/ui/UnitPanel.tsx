@@ -1,4 +1,5 @@
-import { CATEGORY_INFO, PLANT_TAGS, UNIT_TAGS, levelOf, FAULT_LABEL, type PlantSnapshot, type TagCategory, type TagMeta } from '@hydro/shared';
+import { CATEGORY_INFO, levelOf, FAULT_LABEL, type PlantSnapshot, type TagCategory, type TagMeta } from '@hydro/shared';
+import { PLANT_TAGS, UNIT_TAGS } from '../site';
 import { Sparkline } from './Sparkline';
 import { LEVEL_COLOR, STATUS_LABEL, fmt, unitColor } from './format';
 

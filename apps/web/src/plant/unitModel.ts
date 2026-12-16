@@ -21,8 +21,7 @@ export const GEN_Y = 22;
 /** 스파이럴 입구 중심 반경 (수압관로 접속점) */
 export const SPIRAL_INLET_R = 7;
 
-const std = (color: number, metalness: number, roughness: number, extra: THREE.MeshStandardMaterialParameters = {}) =>
-  new THREE.MeshStandardMaterial({ color, metalness, roughness, ...extra });
+const std = (color: number, metalness: number, roughness: number, extra: THREE.MeshStandardMaterialParameters = {}) => new THREE.MeshStandardMaterial({ color, metalness, roughness, ...extra });
 
 function stripeTexture(base: string, line: string, period = 4, size = 64): THREE.Texture {
   const c = document.createElement('canvas');
@@ -172,6 +171,36 @@ function airfoil(chord: number, thick: number, height: number): THREE.BufferGeom
 }
 
 /** 프란시스 러너 블레이드 곡면 (TURB_Y 기준 상대 좌표) */
+/** 카플란 가동익: 허브(r 1.45)에서 챔버(r 3.05)까지 뻗은 비틀린 판. 팁은 평평, 뿌리는 경사가 큼 */
+function kaplanBladeGeometry(): THREE.BufferGeometry {
+  const NR = 10;
+  const NC = 12;
+  const pos: number[] = [];
+  const idx: number[] = [];
+  for (let i = 0; i <= NR; i++) {
+    const r = 1.4 + (1.65 * i) / NR;
+    const half = 0.62 - 0.12 * (i / NR); // 각도 폭(반)
+    const pitch = 1.45 / r; // 뿌리일수록 비틀림 큼
+    for (let j = 0; j <= NC; j++) {
+      const t = j / NC - 0.5;
+      const th = t * 2 * half;
+      const y = -0.45 - t * pitch * 1.6 + 0.12 * Math.sin((j / NC) * Math.PI);
+      pos.push(r * Math.cos(th), y, r * Math.sin(th));
+    }
+  }
+  for (let i = 0; i < NR; i++)
+    for (let j = 0; j < NC; j++) {
+      const a = i * (NC + 1) + j;
+      const b = a + NC + 1;
+      idx.push(a, b, a + 1, a + 1, b, b + 1);
+    }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
 function bladeGeometry(): THREE.BufferGeometry {
   const NT = 7;
   const NS = 12;
@@ -207,14 +236,7 @@ function bladeGeometry(): THREE.BufferGeometry {
 }
 
 /** 원주 배치 InstancedMesh: 로컬 +x가 반경 바깥을 향한다 */
-function radialInstances(
-  geo: THREE.BufferGeometry,
-  mat: THREE.Material,
-  n: number,
-  r: number,
-  y: number,
-  tweak?: (k: number, obj: THREE.Object3D) => void,
-): THREE.InstancedMesh {
+function radialInstances(geo: THREE.BufferGeometry, mat: THREE.Material, n: number, r: number, y: number, tweak?: (k: number, obj: THREE.Object3D) => void): THREE.InstancedMesh {
   const im = new THREE.InstancedMesh(geo, mat, n);
   const o = new THREE.Object3D();
   for (let k = 0; k < n; k++) {
@@ -282,7 +304,7 @@ export interface UnitModel {
 }
 
 /** 호기 1기 생성. worldX/worldZ = 호기 중심의 월드 좌표 (절단 평면 기준) */
-export function buildUnitModel(worldX: number, worldZ: number): UnitModel {
+export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis' | 'kaplan' = 'francis'): UnitModel {
   const group = new THREE.Group();
   group.position.set(worldX, 0, worldZ);
   const planes = [new THREE.Plane(new THREE.Vector3(-1, 0, 0), worldX), new THREE.Plane(new THREE.Vector3(0, 0, -1), worldZ)];
@@ -325,7 +347,11 @@ export function buildUnitModel(worldX: number, worldZ: number): UnitModel {
 
   // ═════════ 스파이럴 케이싱 ═════════
   const spiral = new SpiralCurve(4.4, 2.6, Math.PI * 1.86, T);
-  const spiralMesh = mesh(varTube(spiral, (u) => spiral.radiusAt(u), 220, 36), C.casing, group);
+  const spiralMesh = mesh(
+    varTube(spiral, (u) => spiral.radiusAt(u), 220, 36),
+    C.casing,
+    group,
+  );
   // 용접 이음 띠 (단면이 줄어드는 세그먼트 표시)
   for (let k = 1; k < 16; k++) {
     const u = k / 16;
@@ -454,21 +480,42 @@ export function buildUnitModel(worldX: number, worldZ: number): UnitModel {
     [0.35, -1.8],
     [0.0, -2.1],
   ];
-  mesh(lathe(crownProfile, 56), M.bronze, rotor, 0, T);
-  const bandProfile: [number, number][] = [
-    [3.05, -0.75],
-    [2.98, -1.5],
-    [2.85, -2.25],
-    [2.7, -2.25],
-    [2.82, -1.5],
-    [2.9, -0.75],
-    [3.05, -0.75],
-  ];
-  mesh(lathe(bandProfile, 56), M.bronze, rotor, 0, T);
-  const blade = bladeGeometry();
-  for (let k = 0; k < 15; k++) {
-    const b = mesh(blade, M.bronze, rotor, 0, T);
-    b.rotation.y = (k / 15) * Math.PI * 2;
+  if (runner === 'kaplan') {
+    // 카플란: 허브 + 노즈콘 + 가동익 5매 (저낙차·대유량)
+    const hubProfile: [number, number][] = [
+      [0.0, 1.25],
+      [1.35, 1.25],
+      [1.45, 0.9],
+      [1.45, -1.0],
+      [1.2, -1.6],
+      [0.75, -2.3],
+      [0.3, -2.75],
+      [0.0, -2.85],
+    ];
+    mesh(lathe(hubProfile, 48), M.bronze, rotor, 0, T);
+    const kb = kaplanBladeGeometry();
+    for (let k = 0; k < 5; k++) {
+      const b = mesh(kb, M.bronze, rotor, 0, T);
+      b.rotation.y = (k / 5) * Math.PI * 2;
+    }
+    rotor.add(radialInstances(cyl(0.38, 0.3, 16), M.machined, 5, 1.42, T - 0.2, (_k, o) => o.rotateZ(Math.PI / 2)));
+  } else {
+    mesh(lathe(crownProfile, 56), M.bronze, rotor, 0, T);
+    const bandProfile: [number, number][] = [
+      [3.05, -0.75],
+      [2.98, -1.5],
+      [2.85, -2.25],
+      [2.7, -2.25],
+      [2.82, -1.5],
+      [2.9, -0.75],
+      [3.05, -0.75],
+    ];
+    mesh(lathe(bandProfile, 56), M.bronze, rotor, 0, T);
+    const blade = bladeGeometry();
+    for (let k = 0; k < 15; k++) {
+      const b = mesh(blade, M.bronze, rotor, 0, T);
+      b.rotation.y = (k / 15) * Math.PI * 2;
+    }
   }
   // 러너 커플링 플랜지 + 볼트
   mesh(cyl(1.6, 0.45, 40), M.machined, rotor, 0, T + 1.5);
@@ -613,10 +660,7 @@ export function buildUnitModel(worldX: number, worldZ: number): UnitModel {
   rotor.add(radialInstances(boxGeo(1.0, 0.6, 0.08), M.steel, 24, 5.7, G + 6.85, (_k, o) => o.rotateY(0.6)));
 
   // 상태 링 / 선택 링
-  const statusRing = new THREE.Mesh(
-    new THREE.TorusGeometry(10.05, 0.2, 10, 96),
-    new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 1.5 }),
-  );
+  const statusRing = new THREE.Mesh(new THREE.TorusGeometry(10.05, 0.2, 10, 96), new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 1.5 }));
   statusRing.rotation.x = -Math.PI / 2;
   statusRing.position.y = G + 6.9;
   gen.add(statusRing);
@@ -673,7 +717,20 @@ export function buildUnitModel(worldX: number, worldZ: number): UnitModel {
   }
 
   const pickParts = [spiralMesh, head, gen, rotor, civil, miv];
-  return { group, rotor, gen, vanes, opRing, servoRods, statusRing, selectRing, pickParts, spiral, draft, draftRadius, blockMat,
+  return {
+    group,
+    rotor,
+    gen,
+    vanes,
+    opRing,
+    servoRods,
+    statusRing,
+    selectRing,
+    pickParts,
+    spiral,
+    draft,
+    draftRadius,
+    blockMat,
     setHalfSection: (on) => {
       // x 평면을 무한히 밀어내면 z 평면만 남아 하류측 절반이 잘린다 (정면에서도 내부가 보임)
       planes[0].constant = on ? -1e6 : worldX;

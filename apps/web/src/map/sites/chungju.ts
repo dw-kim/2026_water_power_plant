@@ -15,76 +15,23 @@
  * 공개 DEM(약 30m)은 댐·감세지 주변을 뭉개 실제보다 수십 m 높게 표현하므로
  * 모델은 실제 표고로 그리고, 지형보다 항상 앞에 보이도록 깊이 버퍼를 비운 뒤 렌더링한다.
  */
-import { MercatorCoordinate, type CustomLayerInterface, type Map as MLMap } from 'maplibre-gl';
+import { MercatorCoordinate, type Map as MLMap } from 'maplibre-gl';
 import * as THREE from 'three';
-import { PLANT, type PlantSnapshot } from '@hydro/shared';
-import { unitColor } from '../ui/format';
-import { SprayEmitter, createWaterMaterial, type WaterMaterial } from '../water/waterMaterials';
+import { SITES, type PlantSnapshot } from '@hydro/shared';
+import { unitColor } from '../../ui/format';
+import { SprayEmitter, createWaterMaterial, type WaterMaterial } from '../../water/waterMaterials';
+import { DamFrame, modelInView, pickModel, sharedMapRenderer, type DamLayer, type SiteMap } from '../damFrame';
+import { SpillRise } from '../../spillRise';
 
-type LngLat = [number, number];
-const M_PER_DEG_LAT = 110574;
+const PLANT = SITES.chungju;
+const damFrame = new DamFrame(PLANT);
 
-/** 댐 로컬 좌표계 (u: 축 방향 m, w: 하류 방향 m) ↔ 경위도 변환 */
-export class DamFrame {
-  readonly origin: LngLat;
-  readonly length: number;
-  readonly axis: [number, number];
-  readonly down: [number, number];
-  readonly powerhouseU: number;
-  private mPerDegLng: number;
-
-  constructor() {
-    const [A, B] = PLANT.geo.axis;
-    this.origin = [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2];
-    this.mPerDegLng = 111320 * Math.cos((this.origin[1] * Math.PI) / 180);
-    const [ae, an] = this.toEN(B);
-    const [be, bn] = this.toEN(A);
-    this.length = Math.hypot(ae - be, an - bn);
-    let axis: [number, number] = [(ae - be) / this.length, (an - bn) / this.length];
-    // 오른손 좌표계: (축 × 위) = 하류 → 발전소 쪽을 향하도록 축 방향을 정한다
-    let down: [number, number] = [axis[1], -axis[0]];
-    const [pe, pn] = this.toEN(centroid(PLANT.geo.powerhousePolygon));
-    if (pe * down[0] + pn * down[1] < 0) {
-      axis = [-axis[0], -axis[1]];
-      down = [-down[0], -down[1]];
-    }
-    this.axis = axis;
-    this.down = down;
-    this.powerhouseU = pe * axis[0] + pn * axis[1];
-  }
-
-  toEN(p: LngLat): [number, number] {
-    return [(p[0] - this.origin[0]) * this.mPerDegLng, (p[1] - this.origin[1]) * M_PER_DEG_LAT];
-  }
-  toLngLat(u: number, w: number): LngLat {
-    const e = u * this.axis[0] + w * this.down[0];
-    const n = u * this.axis[1] + w * this.down[1];
-    return [this.origin[0] + e / this.mPerDegLng, this.origin[1] + n / M_PER_DEG_LAT];
-  }
-  /** 로컬 방향 벡터(du, dw)의 지도 방위각 */
-  bearingOf(du: number, dw: number): number {
-    const e = du * this.axis[0] + dw * this.down[0];
-    const n = du * this.axis[1] + dw * this.down[1];
-    return (Math.atan2(e, n) * 180) / Math.PI;
-  }
-  get upstreamBearing(): number {
-    return this.bearingOf(0, -1);
-  }
-  rect(u0: number, u1: number, w0: number, w1: number): LngLat[] {
-    return [this.toLngLat(u0, w0), this.toLngLat(u1, w0), this.toLngLat(u1, w1), this.toLngLat(u0, w1), this.toLngLat(u0, w0)];
-  }
-}
-
-function centroid(poly: readonly (readonly [number, number])[]): LngLat {
-  const pts = poly.slice(0, -1);
-  return [pts.reduce((s, p) => s + p[0], 0) / pts.length, pts.reduce((s, p) => s + p[1], 0) / pts.length];
-}
-
-export const damFrame = new DamFrame();
 
 // ───────────── 배치 (위성영상·실사 기준, 단위 m, y = 표고 − EL.50) ─────────────
 const D = PLANT.dam;
 const SP = PLANT.spillway;
+/** 지도 표시용: 하류 물 모델링을 시뮬레이터 하류 수위보다 이만큼 낮게 그린다 (m) */
+const TAIL_DROP = 10;
 const H = D.height;
 const HW = D.crestWidth / 2;
 const L = damFrame.length;
@@ -117,11 +64,6 @@ function foundationY(u: number): number {
   if (u < a) return Math.min(H - 12, ((a - u) / (a + L / 2)) * (H - 12));
   if (u > b) return Math.min(H - 12, ((u - b) / (L / 2 - b)) * (H - 12));
   return 0;
-}
-
-export interface DamLayer extends CustomLayerInterface {
-  setActive(active: boolean): void;
-  setTerrain(on: boolean): void;
 }
 
 /** 60m(블록 4개) × 하류면 전체 높이를 나타내는 절차적 콘크리트 텍스처 */
@@ -174,7 +116,7 @@ function damFaceTexture(): THREE.Texture {
   return t;
 }
 
-export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
+function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
   let map: MLMap;
   let renderer: THREE.WebGLRenderer;
   const scene = new THREE.Scene();
@@ -183,6 +125,7 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
   let active = true;
   let altitude: number = D.baseEL;
   let last = performance.now();
+  let drawn = false; // 마지막 프레임에 모델을 그렸는지 (안 그렸으면 피킹도 하지 않음)
 
   // ── 루트: 로컬(u, y, w) → three 월드(x=east, y=up, z=south) ──
   const root = new THREE.Group();
@@ -432,19 +375,36 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     return mesh;
   };
 
-  // 방수로 (흡출관 출구 4곳 용승 거품)
+  // 방수로 + 하류 하천 (위성영상 실측 윤곽): 발전소 앞 방수로와 감세지 물이 합쳐져
+  // 폭 150~200m로 북서쪽으로 흐르며 좌안(+u) 쪽으로 휘어 나간다. 하류 끝은 페이드로 위성영상 하천에 잇는다
   const p = LAYOUT.powerhouse;
-  const tw = { u0: p.u0 - 6, u1: LAYOUT.spill0 - 2, w0: p.w1, w1: 240 };
-  const twSize: [number, number] = [tw.u1 - tw.u0, tw.w1 - tw.w0];
-  const tailWater = createWaterMaterial({ size: twSize, flowDir: [0, -1], speed: 1.5, deep: 0x1d5560, shallow: 0x3b8a90, foam: 0.12, opacity: 0.85, fixedView: true, waveHeight: 0.25 });
-  tailWater.uniforms.uSources.value.forEach((v, i) => v.set(LAYOUT.beaconU[i] - tw.u0, twSize[1] - 1, 0, 10));
-  {
-    const g = new THREE.PlaneGeometry(twSize[0], twSize[1], 40, 40);
+  const riverPlan: [number, number][] = [
+    [p.u0, p.w1], [145, p.w1],
+    // 좌안(+u, 감세지 우측 도류벽 → 하류) 물가
+    [149, 239], [156, 353], [175, 381], [192, 429], [200, 476], [222, 524], [246, 571], [267, 638], [277, 713], [284, 800],
+    // 우안(−u) 물가 → 상류
+    [85, 800], [64, 732], [45, 657], [30, 590], [18, 505], [10, 419], [4, 353], [-10, 305], [-34, 258], [-50, 230], [-62, 195],
+  ];
+  const river = (() => {
+    const us = riverPlan.map((q) => q[0]);
+    const ws = riverPlan.map((q) => q[1]);
+    const u0 = Math.min(...us);
+    const w0 = Math.min(...ws);
+    const size: [number, number] = [Math.max(...us) - u0, Math.max(...ws) - w0];
+    const g = new THREE.ShapeGeometry(new THREE.Shape(riverPlan.map(([u, w]) => new THREE.Vector2(u, -w))), 1);
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    const uv = g.attributes.uv as THREE.BufferAttribute;
+    // UV: 외접 사각형 기준 0~1 (v=1이 상류)
+    for (let i = 0; i < pos.count; i++) uv.setXY(i, (pos.getX(i) - u0) / size[0], (pos.getY(i) + w0 + size[1]) / size[1]);
     g.rotateX(-Math.PI / 2);
-    const m = new THREE.Mesh(g, tailWater);
-    m.position.set((tw.u0 + tw.u1) / 2, 0, (tw.w0 + tw.w1) / 2);
-    root.add(addWater(m, tailWater, 0));
-  }
+    const mat = createWaterMaterial({ size, flowDir: [0, -1], speed: 1.6, stretch: [1, 0.7], deep: 0x1d5560, shallow: 0x3b8a90, foam: 0.12, opacity: 0.86, fixedView: true, waveHeight: 0.25, edgeFade: [25, 110], edgeSides: [0, 0, 1, 0] });
+    const mesh = new THREE.Mesh(g, mat);
+    return { mesh, mat, toSrc: (u: number, w: number): [number, number] => [u - u0, size[1] - (w - w0)] };
+  })();
+  // 흡출관 출구 4곳 용승 거품
+  river.mat.uniforms.uSources.value.forEach((v, i) => v.set(...river.toSrc(LAYOUT.beaconU[i], p.w1 + 1), 0, 10));
+  river.mesh.renderOrder = 1;
+  root.add(addWater(river.mesh, river.mat, 0));
   const boil = new SprayEmitter(
     320,
     (o) => {
@@ -549,7 +509,7 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
   root.add(basin);
   const bWidth = SP_TOTAL - 6;
   const bLen = LAYOUT.basinLen;
-  box(bWidth + 8, 1.2, bLen, M.concreteDark, 0, LAYOUT.basinFloor, bLen / 2, basin);
+  box(bWidth + 8, 1.2, 150, M.concreteDark, 0, LAYOUT.basinFloor, 75, basin); // 감세지 바닥 (도류벽 구간)
   // 도류벽: 발전소 쪽(북동)은 방수로와 나누는 짧은 벽, 우안(남서)은 하류까지 긴 벽 (실사 기준)
   for (const [s, len] of [[-1, 95], [1, bLen]] as const) {
     box(3, 26, len, M.concreteLight, s * (bWidth / 2 + 1.5), LAYOUT.basinFloor + 13, len / 2, basin);
@@ -557,8 +517,12 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
   }
   for (let k = 0; k < 5; k++) box(4, 5, 4, M.concrete, -bWidth / 2 + 12 + k * ((bWidth - 24) / 4), LAYOUT.basinFloor + 2.5, 40, basin); // 감세 블록
   box(bWidth, 4, 3, M.concrete, 0, LAYOUT.basinFloor + 2, 70, basin); // 끝턱
+  // 감세지 수면: 도류벽 구간(약 170m)만 그리고 끝은 페이드로 하천 수면에 섞는다
+  const bwLen = 170;
   const basinWater = createWaterMaterial({
-    size: [bWidth, bLen],
+    size: [bWidth, bwLen],
+    edgeFade: [15, 60],
+    edgeSides: [0, 0, 1, 0],
     flowDir: [0, -1],
     speed: 4,
     stretch: [1, 0.55],
@@ -569,14 +533,14 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     fixedView: true,
     waveHeight: 0.7,
   });
-  basinWater.uniforms.uSources.value[0].set(bWidth / 2, bLen, 0, bWidth * 0.6);
-  basinWater.uniforms.uSources.value[1].set(bWidth * 0.2, bLen - 25, 0, bWidth * 0.25);
-  basinWater.uniforms.uSources.value[2].set(bWidth * 0.8, bLen - 25, 0, bWidth * 0.25);
+  basinWater.uniforms.uSources.value[0].set(bWidth / 2, bwLen, 0, bWidth * 0.6);
+  basinWater.uniforms.uSources.value[1].set(bWidth * 0.2, bwLen - 25, 0, bWidth * 0.25);
+  basinWater.uniforms.uSources.value[2].set(bWidth * 0.8, bwLen - 25, 0, bWidth * 0.25);
   {
-    const g = new THREE.PlaneGeometry(bWidth, bLen, 48, 96);
+    const g = new THREE.PlaneGeometry(bWidth, bwLen, 48, 60);
     g.rotateX(-Math.PI / 2);
     const m = new THREE.Mesh(g, basinWater);
-    m.position.set(0, 0, bLen / 2);
+    m.position.set(0, 0, bwLen / 2);
     basin.add(addWater(m, basinWater, 0.8));
   }
   const openBays = () => bays.filter((b) => b.open > 0.02);
@@ -592,17 +556,6 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
   );
   basin.add(spray.points);
 
-  // 하류 하천 (방수로 + 감세지 합류)
-  const RIVER: [number, number] = [230, 200];
-  const riverWater = createWaterMaterial({ size: RIVER, flowDir: [0, -1], speed: 2.5, deep: 0x1f5862, shallow: 0x4d969a, foam: 0.1, opacity: 0.7, fixedView: true, waveHeight: 0.3, edgeFade: [45, 70] });
-  {
-    const g = new THREE.PlaneGeometry(RIVER[0], RIVER[1], 40, 30);
-    g.rotateX(-Math.PI / 2);
-    const m = new THREE.Mesh(g, riverWater);
-    m.position.set(SP_C - 30, 0, tw.w1 + 70);
-    m.renderOrder = 1;
-    root.add(addWater(m, riverWater, -0.2));
-  }
 
   // 저수지 (상류): 상류 수위로 댐 상류면·기초·취수구 하부를 잠기게 한다.
   // 댐 쪽 변은 페이드 없이 상류면에 붙이고, 양옆·먼 쪽은 지형(위성영상 호수)과 섞이도록 페이드
@@ -627,6 +580,8 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
   root.add(resMesh);
 
   let waterY = 17;
+  /** 여수로 방류량에 따른 하류 수면 상승 (표시용) */
+  const spillRise = new SpillRise(SP.capacity);
 
   function animate(dt: number) {
     const snap = getData();
@@ -634,7 +589,7 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     const spill = snap?.spillFlow ?? 0;
     const sk = Math.min(1, spill / 3000);
     const gateOpen = snap?.spillGate ?? 0;
-    waterY = (snap?.downstreamLevel ?? 67) - D.baseEL;
+    waterY = (snap?.downstreamLevel ?? 67) - D.baseEL - TAIL_DROP + spillRise.update(spill, dt);
     resMesh.position.y = (snap?.upstreamLevel ?? 136) - D.baseEL;
     resWater.uniforms.uTime.value = t;
     for (const w of waters) {
@@ -662,16 +617,16 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     basinWater.uniforms.uSources.value.forEach((v, i) => {
       const b = ob[i];
       if (!b) return void (v.z = 0);
-      v.set(b.u - SP_C + bWidth / 2, bLen - 6, 0.6 + 0.6 * b.open, SP.gateWidth * 1.8);
+      v.set(b.u - SP_C + bWidth / 2, bwLen - 6, 0.6 + 0.6 * b.open, SP.gateWidth * 1.8);
     });
     basinWater.uniforms.uSpeed.value = 2 + 5 * sk;
     spray.intensity = sk;
     spray.update(dt);
 
     const total = snap?.totalFlow ?? 0;
-    tailWater.uniforms.uSources.value.forEach((v, i) => (v.z = Math.min(1, (snap?.units[i]?.flow ?? 0) / 150)));
-    tailWater.uniforms.uSpeed.value = 0.8 + total / 300;
-    riverWater.uniforms.uFoam.value = 0.05 + 0.3 * sk;
+    river.mat.uniforms.uSources.value.forEach((v, i) => (v.z = Math.min(1, (snap?.units[i]?.flow ?? 0) / 150)));
+    river.mat.uniforms.uSpeed.value = 0.8 + total / 300 + 2 * sk;
+    river.mat.uniforms.uFoam.value = 0.06 + 0.3 * sk;
     boil.intensity = Math.min(1, total / 600);
     boil.update(dt);
 
@@ -705,11 +660,16 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     renderingMode: '3d',
     onAdd(m, gl) {
       map = m;
-      renderer = new THREE.WebGLRenderer({ canvas: m.getCanvas(), context: gl, antialias: true });
-      renderer.autoClear = false;
+      renderer = sharedMapRenderer(m.getCanvas(), gl); // 모든 댐 레이어가 렌더러 하나를 공유
     },
     render(_gl, args) {
       const now = performance.now();
+      // 멀리 있거나 화면 밖이면 그리기·애니메이션·연속 리페인트를 모두 건너뛴다 (댐이 늘어도 전국 화면이 무거워지지 않게)
+      drawn = modelInView(map, damFrame.origin);
+      if (!drawn) {
+        last = now;
+        return;
+      }
       animate(Math.min((now - last) / 1000, 0.1));
       last = now;
       camera.projectionMatrix = new THREE.Matrix4().fromArray(args.defaultProjectionData.mainMatrix as unknown as number[]).multiply(modelMatrix);
@@ -722,6 +682,9 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
       active = a;
       if (a && map) map.triggerRepaint();
     },
+    pick(x: number, y: number) {
+      return drawn && !!map && pickModel(camera, root, map.getCanvas(), x, y);
+    },
     setTerrain(on: boolean) {
       // 지형 미사용 시 발전소 부지를 지도 평면(0m)에 맞춘다
       altitude = on ? D.baseEL : -LAYOUT.yard;
@@ -730,3 +693,22 @@ export function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     },
   };
 }
+
+/** 기본 구도(정면): 하류 정면 상공에서 상류(충주호)를 바라본다. 좌측 발전소, 우측 여수로 */
+const FRONT_DIR: [number, number] = [0.12, -1]; // 로컬 (u, w) 시선 방향
+/** 측면 구도: 하류 좌안(북동쪽) 언덕에서 댐을 비스듬히 내려다본다 */
+const PHOTO_DIR: [number, number] = [160, -210];
+
+export const chungjuMap: SiteMap = {
+  frame: damFrame,
+  createLayer: createDamLayer,
+  hit: damFrame.rect(-damFrame.length / 2 - 10, damFrame.length / 2 + 10, -30, 210),
+  markerAt: damFrame.toLngLat(20, 0),
+  views: {
+    overview: { center: damFrame.toLngLat(20, 60), zoom: 16.35, pitch: 68, bearing: damFrame.bearingOf(...FRONT_DIR) },
+    side: { center: damFrame.toLngLat(45, 40), zoom: 16.15, pitch: 62, bearing: damFrame.bearingOf(...PHOTO_DIR) },
+    intro: { center: damFrame.toLngLat(150, -900), zoom: 13.6, pitch: 45, bearing: damFrame.bearingOf(...FRONT_DIR) - 30 },
+    enter: { center: damFrame.toLngLat(-30, 110), zoom: 17.9, pitch: 70, bearing: damFrame.bearingOf(...FRONT_DIR) },
+  },
+  sideLabel: '측면',
+};

@@ -36,6 +36,10 @@ main { position: relative; flex: 1; min-height: 0; }
 .brand { display: flex; align-items: center; gap: 10px; }
 .brand b { display: block; font-size: 14px; letter-spacing: 0.12em; color: #fff; }
 .brand span { font-size: 11px; color: var(--muted); }
+.site-switch { display: flex; padding: 2px; border: 1px solid var(--line); border-radius: 8px; background: rgba(15, 23, 42, 0.6); }
+.site-switch button { background: none; border: 0; padding: 4px 11px; border-radius: 6px; color: var(--muted); font-size: 12px; cursor: pointer; }
+.site-switch button:hover { color: #fff; }
+.site-switch button.on { color: #0b1220; background: #38bdf8; font-weight: 600; }
 .crumbs { display: flex; align-items: center; gap: 6px; color: var(--dim); }
 .crumbs button { background: none; border: 1px solid transparent; padding: 5px 10px; border-radius: 6px; color: var(--muted); }
 .crumbs button:hover { border-color: var(--line); }
@@ -48,6 +52,7 @@ main { position: relative; flex: 1; min-height: 0; }
 .top-kpis .bad b { color: var(--red); }
 .top-kpis .warn b { color: var(--amber); }
 .top-right { display: flex; align-items: center; gap: 12px; }
+.speed-switch button { padding: 4px 8px; font-variant-numeric: tabular-nums; }
 .mode { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; padding: 4px 10px; border-radius: 99px; border: 1px solid var(--line-strong); color: var(--muted); }
 .mode i { width: 7px; height: 7px; border-radius: 50%; background: var(--dim); }
 .mode.live i { background: var(--green); box-shadow: 0 0 8px var(--green); }
@@ -71,8 +76,25 @@ main { position: relative; flex: 1; min-height: 0; }
 .maplibregl-ctrl-bottom-right { right: 352px; }
 .maplibregl-ctrl-bottom-left { left: 352px; }
 
+/* 댐 툴팁: 0 크기 앵커(.dam-mk) 위/아래에 붙는다. far = 전국 보기(작게), below = 앵커 아래쪽 */
+.dam-mk { position: relative; width: 0; height: 0; }
+.dam-mk .dam-marker { position: absolute; left: 0; bottom: 70px; transform: translateX(-50%); white-space: nowrap; }
+.dam-mk .dam-marker:hover { transform: translateX(-50%) translateY(-3px); }
+.dam-mk .dm-pin { position: absolute; left: -6px; top: -6px; width: 12px; height: 12px; border-radius: 50%; background: #38bdf8; border: 2px solid #e0f2fe; box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.6); animation: pin 2s infinite; pointer-events: none; display: none; }
+.dam-mk.far .dm-pin { display: block; }
+.dam-mk.far .dam-marker { bottom: 30px; min-width: 0; padding: 7px 10px; }
+.dam-mk.far .dam-marker::after { bottom: -30px; height: 30px; }
+.dam-mk.far .dm-power b { font-size: 17px; }
+.dam-mk.far .dm-units { margin: 3px 0; }
+.dam-mk.far.below .dam-marker { bottom: auto; top: 30px; }
+.dam-mk.far.below .dam-marker::after { bottom: auto; top: -30px; background: linear-gradient(rgba(56, 189, 248, 0), rgba(56, 189, 248, 0.9)); }
+.dam-mk.far.below .dam-marker:hover { transform: translateX(-50%) translateY(3px); }
+.dam-mk.sel .dam-marker { border-color: #facc15; }
+@keyframes pin { 0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.6); } 100% { box-shadow: 0 0 0 14px rgba(56, 189, 248, 0); } }
+.map-wrap.far .lake-label { display: none; }
+.map-toolbar button:disabled { opacity: 0.35; cursor: default; }
 .dam-marker { cursor: pointer; min-width: 214px; padding: 10px 12px; border-radius: 10px; background: rgba(8, 18, 32, 0.9); border: 1px solid rgba(56, 189, 248, 0.6); box-shadow: 0 8px 30px rgba(0, 0, 0, 0.45), 0 0 0 4px rgba(56, 189, 248, 0.08); transition: transform 0.15s, border-color 0.15s; }
-.dam-marker::after { content: ''; position: absolute; left: 50%; bottom: -70px; width: 1px; height: 70px; background: linear-gradient(rgba(56, 189, 248, 0.9), rgba(56, 189, 248, 0)); }
+.dam-marker::after { content: ''; position: absolute; left: 50%; pointer-events: none; bottom: -70px; width: 1px; height: 70px; background: linear-gradient(rgba(56, 189, 248, 0.9), rgba(56, 189, 248, 0)); }
 .dam-marker:hover { transform: translateY(-3px); border-color: #7dd3fc; }
 .dm-title { font-weight: 700; font-size: 13px; display: flex; justify-content: space-between; gap: 8px; }
 .dm-alarm { background: var(--red); color: #fff; font-size: 10.5px; padding: 1px 6px; border-radius: 4px; animation: blink 1s infinite; }
@@ -249,6 +271,13 @@ button.wide { width: 100%; }
   .bottom-trend { right: 404px; }
 }
 .unit-label.hidden { display: none; }
+/* 라벨 겹침 정리 (PlantScene.declutter) */
+.scene-label, .unit-label { transition: opacity 0.25s, border-color 0.2s, transform 0.2s; }
+.scene-label.occluded { opacity: 0; }
+.unit-label.compact { min-width: 0; padding: 4px 8px; }
+.unit-label.compact .ul-head em, .unit-label.compact .ul-rpm, .unit-label.compact .ul-sub { display: none; }
+.unit-label.compact .ul-val b { font-size: 13px; }
+.unit-label.stagger { margin-top: -54px; }
 
 /* 호기 확대 시 일반 씬 라벨 숨김 (호기 라벨만 표시) */
 .label-layer.focus .scene-label { display: none; }
@@ -267,3 +296,20 @@ button.wide { width: 100%; }
 .mt-vals { margin-left: auto; display: flex; gap: 6px; }
 .mt-vals em { font-style: normal; font-variant-numeric: tabular-nums; }
 .mini-trend svg { width: 100%; height: 70px; display: block; }
+
+/* ── 전국 보기 댐 목록 ── */
+.site-cards { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.site-cards li { padding: 10px 12px; border-radius: 8px; border: 1px solid var(--line); background: rgba(15, 30, 50, 0.6); cursor: pointer; transition: border-color 0.15s, background 0.15s; }
+.site-cards li:hover { border-color: rgba(56, 189, 248, 0.6); background: rgba(56, 189, 248, 0.08); }
+.site-cards li.alarm { border-color: rgba(239, 68, 68, 0.6); }
+.sc-top { display: flex; justify-content: space-between; align-items: baseline; }
+.sc-top b { font-size: 15px; color: #fff; }
+.sc-top span { font-size: 11px; color: var(--muted); }
+.sc-mw { margin-top: 4px; font-size: 22px; font-weight: 700; color: var(--yellow); font-variant-numeric: tabular-nums; display: flex; align-items: baseline; gap: 6px; }
+.sc-mw small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.sc-mw em { font-style: normal; margin-left: auto; }
+.sc-units { display: flex; align-items: center; gap: 5px; margin-top: 4px; }
+.sc-units small { margin-left: 6px; font-size: 11px; color: var(--muted); }
+.sc-cta { margin-top: 6px; font-size: 11px; color: var(--accent); }
+.card h3 .link { float: right; background: none; border: 0; color: var(--accent); font-size: 11.5px; cursor: pointer; padding: 0; }
+.card h3 .link:hover { text-decoration: underline; }

@@ -1,3 +1,5 @@
+import type { SiteId } from './plant';
+
 export type UnitStatus = 'RUNNING' | 'STARTING' | 'STOPPING' | 'STANDBY';
 export type AlarmLevel = 'warn' | 'alarm';
 export type FaultKind = 'bearing' | 'vibration' | 'cavitation' | 'stator' | 'loadRejection';
@@ -62,6 +64,8 @@ export interface PlantEvent {
 
 /** 발전소 전체 스냅샷 (1초 주기) */
 export interface PlantSnapshot {
+  /** 사이트 (댐) */
+  site: SiteId;
   ts: number;
   upstreamLevel: number; // 상류(저수지) 수위 EL.m
   downstreamLevel: number; // 하류(방수로) 수위 EL.m
@@ -76,6 +80,7 @@ export interface PlantSnapshot {
   totalReactive: number; // MVar
   totalEnergy: number; // 누적 MWh
   gridFrequency: number; // Hz
+  simSpeed: number; // 시뮬레이션 배속 (실제 1초에 진행하는 시뮬레이션 초)
   units: UnitData[];
   alarms: Alarm[];
   events: PlantEvent[];
@@ -88,4 +93,5 @@ export type ServerMessage =
 export type ClientMessage =
   | { type: 'inject'; unit: number; fault: FaultKind }
   | { type: 'dispatch'; mw: number }
-  | { type: 'spill'; opening: number };
+  | { type: 'spill'; opening: number }
+  | { type: 'speed'; speed: number };

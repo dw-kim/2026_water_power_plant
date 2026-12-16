@@ -1,4 +1,5 @@
-import { UNIT_TAGS, levelOf, type PlantSnapshot, type UnitData, type UnitStatus } from '@hydro/shared';
+import { levelOf, type PlantSnapshot, type UnitData, type UnitStatus } from '@hydro/shared';
+import { unitTagsOf } from '../site';
 
 export const STATUS_COLOR: Record<UnitStatus, string> = {
   RUNNING: '#22c55e',
@@ -34,7 +35,7 @@ export function unitLevel(snap: PlantSnapshot | null | undefined, u: UnitData): 
     level = 'warn';
   }
   const running = u.status === 'RUNNING';
-  for (const t of UNIT_TAGS) {
+  for (const t of unitTagsOf(snap)) {
     const v = u[t.key];
     if (typeof v !== 'number') continue;
     const l = levelOf(t, v, running);
