@@ -4,3 +4,9 @@ dist/
 .env
 .env.*
 .vite/
+
+# Blender 중간 산출물 (tools/blender/*.py 실행 시 다시 생성)
+tools/blender/textures/
+tools/blender/*.blend
+tools/blender/*.blend1
+__pycache__/

@@ -15,6 +15,7 @@
  *   보조: 조속기 압유탱크·캐비닛, 여자 캐비닛, 현장 제어반
  */
 import * as THREE from 'three';
+import { type EquipmentLibrary, instantiate, replaceChildren } from '../equipment';
 
 export const TURB_Y = 8;
 export const GEN_Y = 22;
@@ -299,6 +300,8 @@ export interface UnitModel {
   draft: THREE.CatmullRomCurve3;
   draftRadius: (u: number) => number;
   blockMat: THREE.MeshStandardMaterial;
+  /** Blender GLB 설비로 핵심 부품 교체 (러너·가이드베인·스파이럴·발전기·MIV) */
+  applyEquipment: (lib: EquipmentLibrary) => void;
   /** 절단 평면 [x, z]. setHalfSection(true)면 하류측 절반 전체를 잘라 축 단면을 보여준다 */
   setHalfSection: (on: boolean) => void;
 }
@@ -346,11 +349,14 @@ export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis'
   for (let y = 14.6; y < 20.4; y += 0.45) mesh(boxGeo(0.7, 0.06, 0.06), M.steelDark, civil, -5.5, y, -2.2);
 
   // ═════════ 스파이럴 케이싱 ═════════
+  // distributor: 스파이럴·스테이링·헤드커버 묶음 (GLB spiral_casing 로 교체되는 슬롯)
+  const distributor = new THREE.Group();
+  group.add(distributor);
   const spiral = new SpiralCurve(4.4, 2.6, Math.PI * 1.86, T);
-  const spiralMesh = mesh(
+  mesh(
     varTube(spiral, (u) => spiral.radiusAt(u), 220, 36),
     C.casing,
-    group,
+    distributor,
   );
   // 용접 이음 띠 (단면이 줄어드는 세그먼트 표시)
   for (let k = 1; k < 16; k++) {
@@ -360,23 +366,24 @@ export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis'
     const seam = new THREE.Mesh(new THREE.TorusGeometry(r + 0.03, 0.06, 6, 36), C.casingDark);
     seam.position.copy(p);
     seam.lookAt(p.clone().add(spiral.getTangentAt(u)));
-    group.add(seam);
+    distributor.add(seam);
   }
   // 입구 플랜지 (수압관로 접속)
-  const inFl = mesh(cyl(2.95, 0.5, 40), M.casingDark, group, -SPIRAL_INLET_R, T, -0.6);
+  const inFl = mesh(cyl(2.95, 0.5, 40), M.casingDark, distributor, -SPIRAL_INLET_R, T, -0.6);
   inFl.rotation.x = Math.PI / 2;
 
   // ═════════ 배분기: 스테이링, 스테이베인, 가이드베인 ═════════
-  mesh(annulus(3.85, 5.0, 0.35), C.casing, group, 0, T + 0.98);
-  mesh(annulus(3.85, 5.0, 0.35), C.casing, group, 0, T - 0.98);
+  mesh(annulus(3.85, 5.0, 0.35), C.casing, distributor, 0, T + 0.98);
+  mesh(annulus(3.85, 5.0, 0.35), C.casing, distributor, 0, T - 0.98);
   const stayGeo = airfoil(1.0, 0.26, 1.6);
   const stays = radialInstances(stayGeo, C.casingDark, 16, 4.45, T, (k, o) => {
     const a = (k / 16) * Math.PI * 2;
     o.rotation.y = Math.PI / 2 - a - 0.45;
   });
-  group.add(stays);
+  distributor.add(stays);
 
   const vanes: THREE.Object3D[] = [];
+  const vaneSlots: THREE.Object3D[] = [];
   const gvGeo = airfoil(1.15, 0.2, 1.6);
   const stemGeo = cyl(0.09, 2.0, 10);
   const leverGeo = boxGeo(0.85, 0.14, 0.26);
@@ -385,14 +392,18 @@ export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis'
     const pivot = new THREE.Object3D();
     pivot.position.set(Math.cos(a) * 3.62, T, Math.sin(a) * 3.62);
     pivot.userData.base = -a;
-    mesh(gvGeo, M.machined, pivot);
-    mesh(stemGeo, M.steel, pivot, 0, 1.75, 0);
-    mesh(leverGeo, M.steelDark, pivot, 0.35, 2.55, 0);
+    // 피벗(회전) 아래 슬롯: GLB guide_vane 로 교체
+    const vg = new THREE.Group();
+    pivot.add(vg);
+    mesh(gvGeo, M.machined, vg);
+    mesh(stemGeo, M.steel, vg, 0, 1.75, 0);
+    mesh(leverGeo, M.steelDark, vg, 0.35, 2.55, 0);
     group.add(pivot);
     vanes.push(pivot);
+    vaneSlots.push(vg);
   }
   // 하부링(바텀링)
-  mesh(annulus(3.0, 4.9, 0.4), C.casingDark, group, 0, T - 1.0);
+  mesh(annulus(3.0, 4.9, 0.4), C.casingDark, distributor, 0, T - 1.0);
 
   // ═════════ 헤드커버 + 조속링 + 서보모터 ═════════
   const headProfile: [number, number][] = [
@@ -404,14 +415,14 @@ export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis'
     [1.35, 1.8],
     [1.35, 0.8],
   ];
-  const head = mesh(lathe(headProfile), C.casing, group, 0, T);
+  mesh(lathe(headProfile), C.casing, distributor, 0, T);
   for (let k = 0; k < 16; k++) {
     const a = (k / 16) * Math.PI * 2;
-    const rib = mesh(boxGeo(2.7, 0.5, 0.12), C.casingDark, group, Math.cos(a) * 3.2, T + 1.85, Math.sin(a) * 3.2);
+    const rib = mesh(boxGeo(2.7, 0.5, 0.12), C.casingDark, distributor, Math.cos(a) * 3.2, T + 1.85, Math.sin(a) * 3.2);
     rib.rotation.y = -a;
   }
   // 헤드커버 볼트
-  group.add(radialInstances(cyl(0.07, 0.25, 6), M.steelDark, 48, 4.75, T + 1.32));
+  distributor.add(radialInstances(cyl(0.07, 0.25, 6), M.steelDark, 48, 4.75, T + 1.32));
 
   const opRing = new THREE.Group();
   opRing.position.y = T + 2.55;
@@ -480,6 +491,9 @@ export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis'
     [0.35, -1.8],
     [0.0, -2.1],
   ];
+  // 러너 슬롯 (회전체 안, GLB runner_francis / runner_kaplan 로 교체)
+  const runnerSlot = new THREE.Group();
+  rotor.add(runnerSlot);
   if (runner === 'kaplan') {
     // 카플란: 허브 + 노즈콘 + 가동익 5매 (저낙차·대유량)
     const hubProfile: [number, number][] = [
@@ -492,15 +506,15 @@ export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis'
       [0.3, -2.75],
       [0.0, -2.85],
     ];
-    mesh(lathe(hubProfile, 48), M.bronze, rotor, 0, T);
+    mesh(lathe(hubProfile, 48), M.bronze, runnerSlot, 0, T);
     const kb = kaplanBladeGeometry();
     for (let k = 0; k < 5; k++) {
-      const b = mesh(kb, M.bronze, rotor, 0, T);
+      const b = mesh(kb, M.bronze, runnerSlot, 0, T);
       b.rotation.y = (k / 5) * Math.PI * 2;
     }
-    rotor.add(radialInstances(cyl(0.38, 0.3, 16), M.machined, 5, 1.42, T - 0.2, (_k, o) => o.rotateZ(Math.PI / 2)));
+    runnerSlot.add(radialInstances(cyl(0.38, 0.3, 16), M.machined, 5, 1.42, T - 0.2, (_k, o) => o.rotateZ(Math.PI / 2)));
   } else {
-    mesh(lathe(crownProfile, 56), M.bronze, rotor, 0, T);
+    mesh(lathe(crownProfile, 56), M.bronze, runnerSlot, 0, T);
     const bandProfile: [number, number][] = [
       [3.05, -0.75],
       [2.98, -1.5],
@@ -510,16 +524,16 @@ export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis'
       [2.9, -0.75],
       [3.05, -0.75],
     ];
-    mesh(lathe(bandProfile, 56), M.bronze, rotor, 0, T);
+    mesh(lathe(bandProfile, 56), M.bronze, runnerSlot, 0, T);
     const blade = bladeGeometry();
     for (let k = 0; k < 15; k++) {
-      const b = mesh(blade, M.bronze, rotor, 0, T);
+      const b = mesh(blade, M.bronze, runnerSlot, 0, T);
       b.rotation.y = (k / 15) * Math.PI * 2;
     }
   }
   // 러너 커플링 플랜지 + 볼트
-  mesh(cyl(1.6, 0.45, 40), M.machined, rotor, 0, T + 1.5);
-  rotor.add(radialInstances(cyl(0.1, 0.65, 8), M.steelDark, 12, 1.3, T + 1.55));
+  mesh(cyl(1.6, 0.45, 40), M.machined, runnerSlot, 0, T + 1.5);
+  runnerSlot.add(radialInstances(cyl(0.1, 0.65, 8), M.steelDark, 12, 1.3, T + 1.55));
   // 수차축 / 커플링 / 발전기축
   mesh(cyl(0.9, 13 - (T + 1.7), 32), M.machined, rotor, 0, (13 + T + 1.7) / 2);
   mesh(cyl(1.55, 0.5, 40), M.machined, rotor, 0, 12.85);
@@ -642,8 +656,13 @@ export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis'
   // 명판·점검구
   mesh(boxGeo(0.05, 1.0, 1.8), M.machined, gen, -10.0, G + 4.5, 2.5);
   mesh(boxGeo(1.4, 2.2, 0.08), M.barrelBand, gen, 0, G + 2.0, -10.0); // 점검문
+  // 지금까지의 하우징 부품을 슬롯으로 묶는다 (GLB gen_housing 으로 교체, 상태 링은 슬롯 밖)
+  const housingSlot = new THREE.Group();
+  housingSlot.add(...gen.children);
+  gen.add(housingSlot);
 
   // ═════════ 발전기 회전자 ═════════
+  const rotorBase = rotor.children.length;
   mesh(cyl(6.1, 5.6, 64, true), M.steelDark, rotor, 0, G + 3.7);
   mesh(annulus(5.3, 6.1, 0.2), M.steelDark, rotor, 0, G + 6.5);
   mesh(annulus(5.3, 6.1, 0.2), M.steelDark, rotor, 0, G + 0.9);
@@ -658,6 +677,10 @@ export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis'
   mesh(annulus(5.0, 5.9, 0.25), M.machined, rotor, 0, G + 0.6);
   // 팬 블레이드 (상부)
   rotor.add(radialInstances(boxGeo(1.0, 0.6, 0.08), M.steel, 24, 5.7, G + 6.85, (_k, o) => o.rotateY(0.6)));
+  // 발전기 회전자 부품을 슬롯으로 묶는다 (GLB gen_rotor 로 교체)
+  const genRotorSlot = new THREE.Group();
+  genRotorSlot.add(...rotor.children.slice(rotorBase));
+  rotor.add(genRotorSlot);
 
   // 상태 링 / 선택 링
   const statusRing = new THREE.Mesh(new THREE.TorusGeometry(10.05, 0.2, 10, 96), new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 1.5 }));
@@ -716,7 +739,37 @@ export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis'
     scr.rotation.x = -0.15;
   }
 
-  const pickParts = [spiralMesh, head, gen, rotor, civil, miv];
+  const pickParts = [distributor, gen, rotor, civil, miv];
+
+  /** Blender GLB 설비로 절차 모델을 교체 (equipment.ts). 절단 재질은 이 호기의 절단 평면을 쓴다 */
+  const applyEquipment = (lib: EquipmentLibrary) => {
+    const cutCache = new Map<string, THREE.Material>();
+    const prep = (name: string) => {
+      const obj = instantiate(lib, name);
+      obj?.traverse((o) => {
+        const m = o as THREE.Mesh;
+        const sec = o.userData.cut as number | undefined;
+        if (!m.isMesh || sec === undefined) return;
+        const base = m.material as THREE.MeshStandardMaterial;
+        const key = `${base.uuid}-${sec}`;
+        let cm = cutCache.get(key);
+        if (!cm) cutCache.set(key, (cm = cutMaterial(base, planes, sec)));
+        m.material = cm;
+      });
+      return obj;
+    };
+    const swap = (slot: THREE.Object3D, name: string) => {
+      const obj = prep(name);
+      if (obj) replaceChildren(slot, obj);
+    };
+    swap(runnerSlot, runner === 'kaplan' ? 'runner_kaplan' : 'runner_francis');
+    swap(distributor, 'spiral_casing');
+    swap(genRotorSlot, 'gen_rotor');
+    swap(housingSlot, 'gen_housing');
+    swap(miv, 'miv');
+    for (const vs of vaneSlots) swap(vs, 'guide_vane');
+  };
+
   return {
     group,
     rotor,
@@ -731,6 +784,7 @@ export function buildUnitModel(worldX: number, worldZ: number, runner: 'francis'
     draft,
     draftRadius,
     blockMat,
+    applyEquipment,
     setHalfSection: (on) => {
       // x 평면을 무한히 밀어내면 z 평면만 남아 하류측 절반이 잘린다 (정면에서도 내부가 보임)
       planes[0].constant = on ? -1e6 : worldX;

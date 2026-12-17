@@ -31,6 +31,8 @@ export interface HillOptions {
   floor: number;
   /** 나무 밀도 (그루/m²) */
   treeDensity?: number;
+  /** 잔 기복 노이즈 세기 (1 = 기본). natural 이 실제 지형(DEM)이면 작게 줘서 지도 지형에서 뜨지 않게 한다 */
+  relief?: number;
 }
 
 const FOREST = [new THREE.Color(0x2c3f27), new THREE.Color(0x3a5030), new THREE.Color(0x4a5f37)];
@@ -94,7 +96,7 @@ export function buildHillFill(o: HillOptions): THREE.Group {
       if (fixed[k]) continue;
       const u = U(i);
       const w = W(j);
-      const amp = THREE.MathUtils.smoothstep(dist[k], 4, 40);
+      const amp = THREE.MathUtils.smoothstep(dist[k], 4, 40) * (o.relief ?? 1);
       G[k] += amp * ((fbm(u / 45 + 3, w / 45 - 1, 4) - 0.5) * 9 + (fbm(u / 12, w / 12, 2) - 0.5) * 2.5);
     }
 
@@ -162,7 +164,8 @@ export function buildHillFill(o: HillOptions): THREE.Group {
   for (let j = 0; j < nw - 1; j++)
     for (let i = 0; i < nu - 1; i++) {
       const k = j * nu + i;
-      if (dist[k] < 7 || alpha[k] < 0.75 || nrm.getY(k) < 0.62) continue;
+      // 반투명 페이드 띠(위성사진이 비치는 곳)에는 심지 않는다: 땅이 흐려지는데 나무만 진하게 남으면 공중에 떠 보인다
+      if (dist[k] < 7 || Math.min(alpha[k], alpha[k + 1], alpha[k + nu], alpha[k + nu + 1]) < 0.98 || nrm.getY(k) < 0.62) continue;
       if (G[k] < o.floor + 8) continue;
       let m = per;
       while (rnd() < m) {

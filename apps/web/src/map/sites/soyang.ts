@@ -22,6 +22,7 @@ import { unitColor } from '../../ui/format';
 import { SprayEmitter, createWaterMaterial, type WaterMaterial } from '../../water/waterMaterials';
 import { DamFrame, modelInView, pickModel, sharedMapRenderer, type DamLayer, type SiteMap } from '../damFrame';
 import { SpillRise } from '../../spillRise';
+import { HIDDEN, collectSlot, instantiate, loadEquipment, replaceChildren, useOutdoorReflections } from '../../equipment';
 import { buildHillFill } from '../hillFill';
 import { fbm } from '../../plant/environment';
 
@@ -173,6 +174,10 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
   const modelMatrix = new THREE.Matrix4();
   let active = true;
   let altitude: number = D.baseEL;
+  /** 산비탈을 지도 지형(DEM) 고도에 맞춰 다시 만든다. 지형 타일이 아직 없으면 false */
+  let fitHillToTerrain: (m: MLMap) => boolean = () => true;
+  let hillOnTerrain = false;
+  let hillTry = 0;
   let last = performance.now();
   let drawn = false; // 마지막 프레임에 모델을 그렸는지 (안 그렸으면 피킹도 하지 않음)
 
@@ -212,8 +217,9 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     lawn: new THREE.MeshStandardMaterial({ color: 0x5e8a46, roughness: 1 }),
     rock: new THREE.MeshStandardMaterial({ color: 0x6e6a5e, roughness: 1 }),
   };
+  for (const [k, m] of Object.entries(M)) m.name = k;
 
-  const box = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D) => {
+  const box =(w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D) => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
     mesh.position.set(x, y, z);
     parent.add(mesh);
@@ -248,6 +254,8 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     return mesh;
   };
 
+  // ↓ 사력댐 몸체 · 마루 · 정상 광장 → 슬롯 'dam' (GLB soyang_dam 으로 교체)
+  const damStart = root.children.length;
   // ── 사력댐 몸체: u 방향 격자, 각 열은 기초 높이 ~ 마루까지의 상·하류 사면 ──
   {
     const COLS = 104;
@@ -305,6 +313,8 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     box(17, 1, 12, M.roofTeal, LAYOUT.embank0 - 44, H + 7.4, -12, root);
   }
 
+  const damSlot = collectSlot(root, damStart, 'dam');
+
   // ── 여수로: 피어, 권양기실, 레디얼 게이트 5문 (spG: 여수로 자체 좌표 → SPILL_POSE 로 회전·이동) ──
   const spG = new THREE.Group();
   {
@@ -315,6 +325,8 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
   }
   root.add(spG);
   const gates: THREE.Mesh[] = [];
+  const trafos: THREE.Group[] = [];
+  let towerLattice: THREE.InstancedMesh | null = null;
   const yc = LAYOUT.spillCrestY;
   {
     // 오지 월류부 (사력댐과 별개의 콘크리트 구조물, 좌안 암반 위)
@@ -471,6 +483,7 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
 
   // ── 발전소 건물 (초록 지붕, 2단) ──
   const beacons: { mat: THREE.MeshStandardMaterial; halo: THREE.Mesh }[] = [];
+  let phSlot: THREE.Group;
   {
     const g = new THREE.Group();
     g.position.set(PH.u, 0, PH.w);
@@ -490,10 +503,16 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     box(PH.len - 2, 2.2, 0.3, M.blue, 0, top - 3, PH.depth / 2 + 0.15, g);
     for (let x = -PH.len / 2 + 4; x <= PH.len / 2 - 4; x += 4.5) box(1.6, 9, 0.2, M.window, x, top - 10, PH.depth / 2 + 0.12, g);
     for (const k of [-1, 1]) box(12, 6, 0.6, M.dark, k * 12, 2, PH.depth / 2 + 0.4, g);
+    phSlot = collectSlot(g, 0, 'powerhouse'); // ↑ 건물 → 슬롯 'powerhouse' (GLB soyang_powerhouse 로 교체)
     // 주변압기 (건물 상류측)
     for (const k of [-1, 1]) {
-      box(8, 7, 6, M.trafo, k * 12, YARD + 3.5, -PH.depth / 2 - 6, g);
-      for (let f = -3; f <= 3; f++) box(0.25, 5, 1.4, M.dark, k * 12 + f, YARD + 3.2, -PH.depth / 2 - 9.6, g);
+      // 그룹 원점 = 바닥 중심 (GLB transformer 로 교체)
+      const t = new THREE.Group();
+      t.position.set(k * 12, YARD, -PH.depth / 2 - 6);
+      g.add(t);
+      box(8, 7, 6, M.trafo, 0, 3.5, 0, t);
+      for (let f = -3; f <= 3; f++) box(0.25, 5, 1.4, M.dark, f, 3.2, -3.6, t);
+      trafos.push(t);
     }
     box(PH.len, YARD + 3, 14, M.pad, 0, (YARD - 3) / 2, -PH.depth / 2 - 7, g);
     for (const k of [-1, 1]) {
@@ -539,6 +558,7 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     const inst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.5, 0.5, 1, 6), M.steel, parts.length);
     parts.forEach((m, i) => inst.setMatrixAt(i, m));
     root.add(inst);
+    towerLattice = inst;
     const lineMat = new THREE.LineBasicMaterial({ color: 0x2a2f36 });
     const [su, sw] = phPoint(10, -PH.depth / 2 - 6);
     for (let k = -1; k <= 1; k++) {
@@ -669,19 +689,51 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
       return Infinity;
     };
     const U0 = LAYOUT.embank0 - 140;
-    const U1 = 420;
+    const U1 = 540; // 우안(여수로 바깥) 산: 페이드 띠가 여수로에 붙지 않도록 넉넉히
     const W0 = -40;
     const W1 = 480;
-    root.add(
+    const makeHill = (natural: (u: number, w: number) => number, relief: number) =>
       buildHillFill({
         u0: U0, u1: U1, w0: W0, w1: W1, cell: 4,
         level,
-        natural: (u, w) => H + 45 + 50 * fbm(u / 220 + 2, w / 220 - 3, 3),
+        natural,
         slope: (u, w) => 0.72 + 0.35 * (fbm(u / 90 - 4, w / 90 + 6, 3) - 0.5),
         fade: (u, w) => THREE.MathUtils.smoothstep(Math.min(u - U0, U1 - u, W1 - w, (w - W0) * 2), 0, 90),
         floor: FLOOR,
-      }),
-    );
+        relief,
+      });
+    // 처음에는 가상 산 높이로 그리고, 지도 지형(DEM)이 들어오면 실제 고도로 다시 만든다 (나무·산비탈이 지도 지형에 붙도록)
+    let hill = makeHill((u, w) => H + 45 + 50 * fbm(u / 220 + 2, w / 220 - 3, 3), 1);
+    root.add(hill);
+    const DEM_STEP = 8;
+    const nu = Math.ceil((U1 - U0) / DEM_STEP) + 1;
+    const nw = Math.ceil((W1 - W0) / DEM_STEP) + 1;
+    fitHillToTerrain = (m: MLMap) => {
+      const z = new Float32Array(nu * nw);
+      for (let j = 0; j < nw; j++)
+        for (let i = 0; i < nu; i++) {
+          const e = m.queryTerrainElevation(frame.toLngLat(U0 + i * DEM_STEP, W0 + j * DEM_STEP));
+          // 타일이 아직 없으면 null 또는 0 근처 → 다음에 다시 시도 (이 일대 실제 고도는 EL.80m 이상)
+          if (e === null || e < 40) return false;
+          z[j * nu + i] = e - D.baseEL;
+        }
+      const dem = (u: number, w: number) => {
+        const fu = THREE.MathUtils.clamp((u - U0) / DEM_STEP, 0, nu - 1.001);
+        const fw = THREE.MathUtils.clamp((w - W0) / DEM_STEP, 0, nw - 1.001);
+        const i = Math.floor(fu);
+        const j = Math.floor(fw);
+        const tu = fu - i;
+        const tw = fw - j;
+        const k = j * nu + i;
+        return THREE.MathUtils.lerp(THREE.MathUtils.lerp(z[k], z[k + 1], tu), THREE.MathUtils.lerp(z[k + nu], z[k + nu + 1], tu), tw);
+      };
+      const next = makeHill(dem, 0.15);
+      root.remove(hill);
+      hill.traverse((o) => (o as THREE.Mesh).geometry?.dispose());
+      root.add(next);
+      hill = next;
+      return true;
+    };
   }
   OUTLETS.forEach(([u, w], i) => river.mat.uniforms.uSources.value[i].set(...river.toSrc(u, w), 0, 9));
   const boil = new SprayEmitter(
@@ -862,6 +914,40 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
   };
   updateModelMatrix();
 
+  // Blender 구조물 GLB: 댐 본체 · 발전소 건물 (실패하면 절차 모델 유지)
+  loadEquipment('site_structures.glb').then((lib) => {
+    if (!lib) return;
+    for (const [slot, name] of [[damSlot, 'soyang_dam'], [phSlot, 'soyang_powerhouse']] as const) {
+      const o = instantiate(lib, name);
+      if (o) replaceChildren(slot, o);
+    }
+    map?.triggerRepaint();
+  });
+
+  // Blender 설비 GLB: 레디얼 게이트 · 주변압기 · 송전 철탑 (실패하면 절차 모델 유지)
+  loadEquipment('site_equipment.glb').then((lib) => {
+    if (!lib) return;
+    useOutdoorReflections(lib);
+    for (const gate of gates) {
+      const g = instantiate(lib, 'gate_soyang');
+      if (!g) break;
+      g.rotation.z = -Math.PI / 2; // 게이트 메쉬(원통 단면)의 z 회전을 되돌린다. 원점 = 트러니언 축
+      gate.add(g);
+      gate.material = HIDDEN; // 수문 높이 애니메이션·클릭 판정은 기존 메쉬로
+    }
+    for (const t of trafos) {
+      const g = instantiate(lib, 'transformer');
+      if (g) replaceChildren(t, g);
+    }
+    const tower = instantiate(lib, 'transmission_tower');
+    if (tower && towerLattice) {
+      tower.position.set(LAYOUT.tower.u, YARD, LAYOUT.tower.w);
+      towerLattice.parent?.add(tower);
+      towerLattice.removeFromParent();
+    }
+    map?.triggerRepaint();
+  });
+
   return {
     id: 'soyang-dam-3d',
     type: 'custom',
@@ -880,6 +966,10 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
       }
       animate(Math.min((now - last) / 1000, 0.1));
       last = now;
+      if (!hillOnTerrain && map.getTerrain() && now - hillTry > 1000) {
+        hillTry = now;
+        hillOnTerrain = fitHillToTerrain(map);
+      }
       camera.projectionMatrix = new THREE.Matrix4().fromArray(args.defaultProjectionData.mainMatrix as unknown as number[]).multiply(modelMatrix);
       renderer.resetState();
       renderer.clearDepth(); // DEM 오차로 모델이 지형에 묻히지 않도록 항상 지형 위에 그림

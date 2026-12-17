@@ -24,6 +24,7 @@ import { STATUS_COLOR, STATUS_LABEL, fmt, unitColor, unitLevel } from '../ui/for
 import { GEN_Y, SPIRAL_INLET_R, TURB_Y, buildUnitModel, varTube } from './unitModel';
 import { SprayEmitter, createPipeFlowMaterial, createWaterMaterial, softSprite, type PipeFlowMaterial, type WaterMaterial } from '../water/waterMaterials';
 import { SpillRise } from '../spillRise';
+import { instantiate, loadEquipment, replaceChildren, type EquipmentLibrary } from '../equipment';
 import { HORIZON, buildValley, concreteTextures, farWater, scaleUV, setNearCut, skyTexture, worldBoxUV } from './environment';
 
 const UNIT_Z = 60;
@@ -150,6 +151,7 @@ interface UnitVisual {
   opRing: THREE.Object3D;
   blockMat: THREE.MeshStandardMaterial;
   setHalfSection: (on: boolean) => void;
+  applyEquipment: (lib: EquipmentLibrary) => void;
   servoRods: THREE.Object3D[];
   boil: SprayEmitter;
   outflow: THREE.Points<THREE.BufferGeometry, THREE.PointsMaterial>;
@@ -280,6 +282,7 @@ export class PlantScene {
   private camera: THREE.PerspectiveCamera;
   private controls: OrbitControls;
   private units: UnitVisual[] = [];
+  private disposed = false;
   private raf = 0;
   private clock = new THREE.Clock();
   private ro: ResizeObserver;
@@ -341,6 +344,10 @@ export class PlantScene {
     this.buildDam();
     this.buildPowerhouse();
     UNIT_X.forEach((x, i) => this.units.push(this.buildUnit(i + 1, x)));
+    // Blender 설비 GLB 가 오면 핵심 부품을 교체한다 (실패하면 절차 모델 유지)
+    loadEquipment('plant_equipment.glb').then((lib) => {
+      if (lib && !this.disposed) this.units.forEach((v) => v.applyEquipment(lib));
+    });
     this.scene.traverse((o) => {
       if (o instanceof CSS2DObject) this.labelEls.push(o.element);
     });
@@ -1127,6 +1134,23 @@ export class PlantScene {
     const TX = side * (HX + 12);
     tower.position.set(TX, 6, 178);
     s.add(tower);
+    // Blender 설비 GLB 로 철탑·주변압기 교체 (철탑 GLB 는 높이 48m → 56m 로 늘린다)
+    const trafoGroups: THREE.Group[] = [];
+    loadEquipment('site_equipment.glb').then((lib) => {
+      if (!lib || this.disposed) return;
+      const tw = instantiate(lib, 'transmission_tower');
+      if (tw) {
+        tw.scale.setScalar(56 / 48);
+        replaceChildren(tower, tw);
+      }
+      for (const t of trafoGroups) {
+        const g = instantiate(lib, 'transformer');
+        if (!g) continue;
+        g.rotation.y = Math.PI; // 방열기 −z → +z (기존 모델과 같은 쪽)
+        g.scale.setScalar(7 / 8);
+        replaceChildren(t, g);
+      }
+    });
     const lineMat = new THREE.LineBasicMaterial({ color: 0x1f2937 });
     UNIT_X.forEach((_x, i) => {
       const t = new THREE.Group();
@@ -1140,6 +1164,7 @@ export class PlantScene {
       t.position.set(TX + side * 6, 6, 104 + i * 13);
       t.rotation.y = Math.PI / 2;
       s.add(t);
+      trafoGroups.push(t);
       // 송전선
       for (let k = -1; k <= 1; k++) {
         const a = new THREE.Vector3(TX + side * 5, 15.6, 104 + i * 13 + k * 2);
@@ -1271,6 +1296,7 @@ export class PlantScene {
       opRing: u.opRing,
       blockMat: u.blockMat,
       setHalfSection: u.setHalfSection,
+      applyEquipment: u.applyEquipment,
       servoRods: u.servoRods,
       statusRing: u.statusRing,
       selectRing: u.selectRing,
@@ -1571,6 +1597,7 @@ export class PlantScene {
   }
 
   dispose() {
+    this.disposed = true;
     cancelAnimationFrame(this.raf);
     this.ro.disconnect();
     this.controls.dispose();

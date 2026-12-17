@@ -18,6 +18,7 @@ import { unitColor } from '../../ui/format';
 import { SprayEmitter, createWaterMaterial, type WaterMaterial } from '../../water/waterMaterials';
 import { DamFrame, modelInView, pickModel, sharedMapRenderer, type DamLayer, type SiteMap } from '../damFrame';
 import { SpillRise } from '../../spillRise';
+import { collectSlot, instantiate, loadEquipment, replaceChildren, useOutdoorReflections } from '../../equipment';
 
 const PLANT = SITES.paldang;
 const frame = new DamFrame(PLANT);
@@ -153,6 +154,7 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     pad: new THREE.MeshStandardMaterial({ color: 0xa7a89f, roughness: 0.95 }),
     lawn: new THREE.MeshStandardMaterial({ color: 0x5e8a46, roughness: 1 }),
   };
+  for (const [k, m] of Object.entries(M)) m.name = k;
 
   const box = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D) => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
@@ -179,6 +181,9 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
   };
   const V = (u: number, y: number, w: number) => new THREE.Vector3(u, y, w);
 
+  // ↓ 월류부 · 피어 · 공도교 · 권양기실 · 아치 · 비월류부 → 슬롯 'dam' (GLB paldang_dam 으로 교체, 수문·안내판은 제외)
+  const damStart = root.children.length;
+  const signs: THREE.Mesh[] = [];
   // ── 기초·월류부 (오지형, 하류는 물받이 바닥) ──
   {
     const og = new THREE.Shape();
@@ -223,6 +228,8 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
 
   // ── 테인터 게이트 15문: 트러니언(하류) 중심 원호 스킨플레이트 + 암 ──
   const gates: THREE.Group[] = [];
+  const cranes: { group: THREE.Group; scale: [number, number, number] }[] = [];
+  const trafos: THREE.Group[] = [];
   const [TW, TY] = LAYOUT.trunnion;
   const R = LAYOUT.gateR;
   // 원호 각도 (w = R cos a, y = R sin a, 트러니언 기준): 문비 하단(월류부 마루) ~ 상단(GATE_TOP)
@@ -320,6 +327,7 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
       sign.position.set((s0 + s1) / 2, DECK + 7 + (s1 - s0 - 4) / 16 + 0.4, flip ? -0.35 : -0.25);
       sign.rotation.y = flip; // 0: 하류(+w) 쪽 면, π: 상류 쪽 면
       root.add(sign);
+      signs.push(sign);
     }
   }
 
@@ -336,9 +344,13 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     extrudeSection(sec, GATE1, U_SW + 6, M.concrete, root);
   }
 
+  const damSlot = collectSlot(root, damStart, 'dam', (c) => gates.includes(c as THREE.Group) || signs.includes(c as THREE.Mesh));
+
   // ── 발전소 블록 (북동 끝, 댐과 한 몸): 취수구 · 상부 건물 · 갠트리 크레인 · 흡출관 출구 ──
   const beacons: { mat: THREE.MeshStandardMaterial; halo: THREE.Mesh }[] = [];
   const OUTLET_W = 30;
+  const phStart = root.children.length; // ↓ 발전소 블록 → 슬롯 'powerhouse' (GLB paldang_powerhouse 로 교체, 갠트리 크레인은 제외)
+  let phSlot: THREE.Group;
   {
     const [p0, p1] = [LAYOUT.ph0, LAYOUT.ph1];
     const pc = (p0 + p1) / 2;
@@ -362,14 +374,19 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     box(16, 7, 14, M.white, p0 + 10, DECK + 3.5, -10, root);
     box(16.6, 0.8, 14.6, M.roofBlue, p0 + 10, DECK + 7.4, -10, root);
     // 상류 갠트리 크레인 (취수구 스톱로그·트래시랙 인양) · 하류 갠트리 크레인 (흡출관 게이트)
+    // 그룹 원점 = 레일면 중심 (GLB gantry_crane 경간 10m·높이 13m 를 span·h 에 맞춰 늘린다)
     const gantry = (u: number, w: number, span: number, h: number) => {
+      const c = new THREE.Group();
+      c.position.set(u, DECK, w);
+      root.add(c);
       for (const s of [-1, 1]) {
-        box(1, h, 1, M.yellow, u - 4, DECK + h / 2, w + (s * span) / 2, root);
-        box(1, h, 1, M.yellow, u + 4, DECK + h / 2, w + (s * span) / 2, root);
-        box(9, 1, 1, M.yellow, u, DECK + 0.8, w + (s * span) / 2, root);
+        box(1, h, 1, M.yellow, -4, h / 2, (s * span) / 2, c);
+        box(1, h, 1, M.yellow, 4, h / 2, (s * span) / 2, c);
+        box(9, 1, 1, M.yellow, 0, 0.8, (s * span) / 2, c);
       }
-      box(9.5, 1.6, span + 2, M.yellow, u, DECK + h, w, root);
-      box(4, 2.5, 4, M.yellow, u, DECK + h + 1.6, w, root);
+      box(9.5, 1.6, span + 2, M.yellow, 0, h, 0, c);
+      box(4, 2.5, 4, M.yellow, 0, h + 1.6, 0, c);
+      cranes.push({ group: c, scale: [1, h / 13, span / 10] });
     };
     gantry(LAYOUT.unitU[1] + 4, -14, 10, 13);
     gantry(LAYOUT.unitU[2] + 2, 26, 8, 9);
@@ -385,6 +402,7 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     wall([-135, 26], [-135, 62], wallTop);
     // 북동쪽 접속부 (조립장 끝 ~ 우안)
     box(20, DECK + 3, 40, M.concrete, LAYOUT.ph0 - 10, (DECK - 3) / 2, 4, root);
+    phSlot = collectSlot(root, phStart, 'powerhouse', (c) => cranes.some((k) => k.group === c));
     // 호기 상태 비콘 (지붕)
     LAYOUT.unitU.forEach((u) => {
       const mat = new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 1.2 });
@@ -409,8 +427,13 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     const uc = (u0 + u1) / 2;
     box(u1 - u0, yd + 3, w1 - w0, M.pad, uc, (yd - 3) / 2, (w0 + w1) / 2, root);
     for (let k = 0; k < 4; k++) {
-      box(4.5, 6, 6, M.trafo, uc - 6, yd + 3, w0 + 8 + k * 10, root);
-      for (let f = -2; f <= 2; f++) box(1.2, 4, 0.2, M.dark, uc - 9, yd + 3, w0 + 8 + k * 10 + f, root);
+      // 그룹 원점 = 바닥 중심, 방열기는 −u 쪽 (GLB transformer 를 90° 돌려 0.75배로)
+      const t = new THREE.Group();
+      t.position.set(uc - 6, yd, w0 + 8 + k * 10);
+      root.add(t);
+      box(4.5, 6, 6, M.trafo, 0, 3, 0, t);
+      for (let f = -2; f <= 2; f++) box(1.2, 4, 0.2, M.dark, -3, 3, f, t);
+      trafos.push(t);
     }
     // 철구 (갠트리 프레임)
     for (let k = 0; k < 4; k++) {
@@ -583,6 +606,40 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
       .multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
   };
   updateModelMatrix();
+
+  // Blender 구조물 GLB: 댐 본체 · 발전소 건물 (실패하면 절차 모델 유지)
+  loadEquipment('site_structures.glb').then((lib) => {
+    if (!lib) return;
+    for (const [slot, name] of [[damSlot, 'paldang_dam'], [phSlot, 'paldang_powerhouse']] as const) {
+      const o = instantiate(lib, name);
+      if (o) replaceChildren(slot, o);
+    }
+    map?.triggerRepaint();
+  });
+
+  // Blender 설비 GLB: 테인터 게이트 · 갠트리 크레인 · 주변압기 (실패하면 절차 모델 유지)
+  loadEquipment('site_equipment.glb').then((lib) => {
+    if (!lib) return;
+    useOutdoorReflections(lib);
+    for (const g of gates) {
+      const obj = instantiate(lib, 'gate_paldang'); // 원점 = 트러니언 축 (그룹 회전으로 인양)
+      if (obj) replaceChildren(g, obj);
+    }
+    for (const c of cranes) {
+      const obj = instantiate(lib, 'gantry_crane');
+      if (!obj) continue;
+      obj.scale.set(...c.scale);
+      replaceChildren(c.group, obj);
+    }
+    for (const t of trafos) {
+      const obj = instantiate(lib, 'transformer');
+      if (!obj) continue;
+      obj.rotation.y = Math.PI / 2; // 방열기 −z → −u
+      obj.scale.setScalar(0.75);
+      replaceChildren(t, obj);
+    }
+    map?.triggerRepaint();
+  });
 
   return {
     id: 'paldang-dam-3d',

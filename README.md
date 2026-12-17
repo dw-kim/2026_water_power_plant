@@ -59,7 +59,51 @@ apps/web/src
   water/          물 셰이더 (흐르는 수면·거품, 관로 내부 물줄기, 물보라 파티클)
   plant/          발전소 내부 3D 씬 (PlantScene.ts: 호기 수·댐 형식에 맞춰 생성), 주변 환경 (environment.ts: 계곡 지형·호수·하천·하늘·콘크리트 질감), 화면 (PlantView.tsx)
   ui/             패널, 호기 데이터, 트렌드, 경보 컴포넌트
+  equipment.ts    Blender 설비 GLB 로더 (이름으로 꺼내 복제, 실패 시 절차 모델 유지)
+apps/web/public/models
+  plant_equipment.glb  발전소 내부 핵심 설비 (러너·가이드베인·스파이럴·발전기·MIV)
+  site_equipment.glb   지도·야외 설비 (레디얼/테인터 게이트, 송전 철탑, 주변압기, 갠트리 크레인)
+  site_structures.glb  지도 구조물 (세 댐의 댐 본체·마루와 발전소 건물)
+tools/blender     GLB 제작 스크립트 (hydro_lib.py 공통, plant_assets.py, map_assets.py, structure_assets.py + ref_structures.json)
 ```
+
+## Blender 설비 모델 (GLB)
+
+핵심 설비는 Blender에서 스크립트로 만든 GLB로 표시합니다. 앱은 먼저 기존 절차 모델을 그리고, GLB를 받으면 해당 부품만 교체합니다. 그래서 회전·개도·수문 높이 같은 데이터 연동과 컷어웨이 단면, 클릭 선택은 그대로 동작합니다. GLB를 받지 못하면 콘솔에 경고를 남기고 절차 모델로 표시합니다.
+
+| GLB 노드 | 교체 위치 | 실사화 내용 |
+|---|---|---|
+| `runner_francis` / `runner_kaplan` | 회전체 안 러너 | 두께·리딩엣지가 있는 곡면 블레이드, 래비린스 실, 커플링 볼트, 주조 스테인리스 질감 |
+| `guide_vane` | 가이드베인 20매 (피벗 회전 유지) | 익형 베인, 트러니언, 끝이 둥근 레버·핀 |
+| `spiral_casing` | 스파이럴·스테이링·헤드커버 | 용접 비드, 입구 플랜지·볼트, 맨홀, 헤드커버 리브·볼트 |
+| `gen_rotor` | 발전기 회전자 | 적층 림, 자극·계자코일(절연층), 원호 자극편, I형 스파이더 |
+| `gen_housing` | 고정자·배럴·데크·브래킷 | 슬롯 120개 철심과 권선 바, 체커플레이트 데크, 난간·발끝막이, 통풍 그릴 |
+| `miv` | 주입구 밸브 | 플랜지 볼트, 트러니언 베어링, 서보·로드, 받침 새들 |
+| `gate_chungju` / `gate_soyang` / `gate_paldang` | 여수로 수문 | 스킨플레이트·세로 리브·I형 거더·암·사재·트러니언·수밀 고무 |
+| `transmission_tower` | 소양강 지도, 발전소 내부 야드 | ㄱ형강 격자, X 브레이싱, 완금 트러스, 현수 애자련 |
+| `transformer` | 충주·소양강·팔당 지도, 발전소 내부 야드 | 보강 띠, 방열기 뱅크·헤더관, 부싱 자기 갓, 콘서베이터 |
+| `gantry_crane` | 팔당 발전소 상·하류 | A형 다리, 박스 거더, 트롤리·권상기실, 훅, 사다리 |
+| `chungju_dam` / `soyang_dam` / `paldang_dam` | 각 댐 레이어의 슬롯 `dam` (수문·안내판 제외) | 타설선·거푸집 이음·흘러내린 얼룩이 있는 콘크리트, 블록 이음 줄눈, 블록별 색조·물때(정점 색), 사석 사면과 지그재그 관리도로(소양강), 아스팔트 마루 도로·차선, 가로등 |
+| `chungju_powerhouse` / `soyang_powerhouse` / `paldang_powerhouse` | 각 댐 레이어의 슬롯 `powerhouse` (변압기·비콘·크레인 제외) | 줄눈 있는 도장 외벽, 창틀·멀리언·창턱, 옥상 실외기·배기팬·피뢰침, 셔터·출입문·캐노피 |
+
+- 치수는 앱 절차 모델과 같은 three.js 좌표(m)로 적었고, 노드 extras의 `cut` 값(단면색)이 있는 메쉬만 컷어웨이 절단 재질로 바꿉니다.
+- 재질은 PBR(색·거칠기·금속성·노멀맵)이고, 도장면 오렌지 필·얼룩, 주조면 피팅, 체커플레이트 돌기, 적층 철심 줄무늬 텍스처는 numpy로 생성합니다. 메쉬는 Meshopt, 텍스처는 WebP로 압축합니다.
+- 지도 씬에는 환경맵이 없어 금속이 검게 보이므로, 지도 GLB 재질에만 하늘 그라데이션 반사맵을 넣습니다 (`useOutdoorReflections`).
+
+**다시 만들기** (Blender 5.x, MCP for Blender 또는 Blender 파이썬 콘솔):
+
+```python
+import importlib.util, sys
+p = r"<저장소>/tools/blender/hydro_lib.py"
+s = importlib.util.spec_from_file_location("hydro_lib", p); H = importlib.util.module_from_spec(s); s.loader.exec_module(H)
+P = H.run("plant_assets.py"); P["build_all"](P["OUT"])   # → public/models/plant_equipment.glb
+M = H.run("map_assets.py");   M["build_all"](M["OUT"])   # → public/models/site_equipment.glb
+S = H.run("structure_assets.py"); S["build_all"](S["OUT"])  # → public/models/site_structures.glb
+```
+
+구조물의 덩어리 형상은 `tools/blender/ref_structures.json`(앱 개발 서버에서 슬롯 `dam`·`powerhouse`의 절차 모델을 뽑은 것)을 쓰므로, 지도 쪽 댐 배치·치수를 바꾸면 이 파일을 다시 뽑은 뒤 빌드해야 위치가 맞습니다.
+
+설비는 "Hydro Equipment" 씬에 만들어지고, 열려 있는 다른 씬은 건드리지 않습니다. `node tools/scripts/glb-info.mjs <파일.glb> --materials`로 GLB 노드와 재질 계수를 확인할 수 있습니다.
 
 ## 화면과 데이터 연결
 
@@ -119,11 +163,11 @@ apps/web/src
 - **지형 타일 오류 보정**: AWS Terrain Tiles의 z12·z14·z15 타일에는 저수지·하천 주변에 수천 m 아래로 꺼지는 오류 픽셀이 많습니다. 그대로 쓰면 확대할 때 유리가 깨진 듯한 세로 줄무늬가 생깁니다. 그래서 `dem://` 프로토콜(`map/demProtocol.ts`)로 타일을 받으면서 이웃과 30m 이상 튀는 픽셀만 골라 5×5 중앙값으로 바꾸고, 오류가 없는 z13까지만 받습니다(원본 해상도가 SRTM 30m라 손실이 없습니다).
 - **지형**: 공개 DEM(AWS Terrain Tiles, 약 30m 해상도)은 댐·감세지 주변을 실제보다 수십 m 높게 뭉갭니다. 그래서 지도 모델은 실제 표고로 그리고, 지형보다 항상 앞에 보이도록 깊이 버퍼를 비운 뒤 렌더링합니다. 그 결과 모델 일부(댐 양 끝 등)가 지형 언덕 위로 겹쳐 보일 수 있습니다. 소양강댐은 구조물 사이로 평면 위성사진이 비치지 않도록, 댐·여수로·광장 높이에 맞춰 솟는 숲 산비탈(`map/hillFill.ts`)을 함께 그리고 가장자리는 위성사진으로 서서히 이어지게 했습니다.
 - **지도 타일**: Esri World Imagery / Reference / Dark Gray를 씁니다. 상용 서비스로 배포할 때는 Esri 이용약관을 확인하거나 VWorld(국토정보플랫폼, API 키 필요) 타일로 바꾸세요.
-- **3D 모델**: 기본 도형으로 만든 개념 모델입니다. 실제 설계 도면 기반의 glTF/GLB 모델로 바꾸면 정밀도가 높아집니다.
+- **3D 모델**: 지도의 댐 본체·발전소 건물과 핵심 설비는 Blender GLB이고, 그 밖의 토목(여수로 슈트·취수탑·수압관로 등)은 기본 도형으로 만든 개념 모델입니다(위 "Blender 설비 모델"). GLB 설비도 공개 자료와 추정 치수로 만든 것이므로, 실제 설계 도면 기반 모델로 바꾸면 정밀도가 높아집니다.
 
 ## 다음 단계 제안
 
-- Blender 등으로 만든 GLB 정밀 모델로 교체 (`GLTFLoader`)
+- 여수로·취수탑·수압관로도 GLB로 교체, 실제 설계 도면 기반 치수 반영
 - 이력 DB 저장, 기간별 트렌드 조회, 보고서
 - 발전량 예측(유입량, 급전 계획), 베어링 온도·진동 기반 이상 탐지 모델
 - 조정지댐(하류)과 여수로 방류 시뮬레이션 추가

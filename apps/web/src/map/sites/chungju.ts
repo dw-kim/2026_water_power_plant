@@ -22,6 +22,7 @@ import { unitColor } from '../../ui/format';
 import { SprayEmitter, createWaterMaterial, type WaterMaterial } from '../../water/waterMaterials';
 import { DamFrame, modelInView, pickModel, sharedMapRenderer, type DamLayer, type SiteMap } from '../damFrame';
 import { SpillRise } from '../../spillRise';
+import { HIDDEN, collectSlot, instantiate, loadEquipment, replaceChildren, useOutdoorReflections } from '../../equipment';
 
 const PLANT = SITES.chungju;
 const damFrame = new DamFrame(PLANT);
@@ -159,6 +160,7 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     pad: new THREE.MeshStandardMaterial({ color: 0x9a9b94, roughness: 0.95 }),
     rock: new THREE.MeshStandardMaterial({ color: 0x6e6a5e, roughness: 1 }),
   };
+  for (const [k, m] of Object.entries(M)) m.name = k;
 
   const box = (w: number, h: number, d: number, m: THREE.Material, x: number, y: number, z: number, parent: THREE.Object3D) => {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
@@ -176,6 +178,8 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     return mesh;
   };
 
+  // ↓ 댐 본체 · 마루 · 여수로 피어·권양기실 → 슬롯 'dam' (GLB chungju_dam 으로 교체, 수문은 제외)
+  const damStart = root.children.length;
   // ── 댐 본체: 10m 블록 단위로 기초 높이를 달리해 양안 지형에 맞춘다 ──
   {
     const slopeLen = (H - 8) / Math.sin(SLOPE_ANGLE);
@@ -236,6 +240,7 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
 
   // ── 여수로: 피어, 권양기실, 레디얼 게이트, 교량 ──
   const gates: THREE.Mesh[] = [];
+  const trafos: THREE.Group[] = [];
   {
     const yc = LAYOUT.spillCrestY;
     const top = H + 15;
@@ -267,6 +272,8 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     box(SP_TOTAL, 1.4, 4, M.concreteLight, SP_C, top - 0.7, 10, root);
     for (const w of [-4, 4]) box(SP_TOTAL, 1.1, 0.4, M.concreteLight, SP_C, H + 1.3, w, root);
   }
+
+  const damSlot = collectSlot(root, damStart, 'dam', (c) => gates.includes(c as THREE.Mesh));
 
   // ── 취수탑 4기 (마루 위로 솟은 블록) ──
   for (const u of LAYOUT.penstockU) {
@@ -326,8 +333,10 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     root.add(inst);
   }
 
-  // ── 발전소 건물 (평지붕, 2단, 하류면 세로창) ──
+  // ── 발전소 건물 (평지붕, 2단, 하류면 세로창) ── → 슬롯 'powerhouse' (GLB chungju_powerhouse 로 교체)
   const beacons: { mat: THREE.MeshStandardMaterial; halo: THREE.Mesh }[] = [];
+  const phStart = root.children.length;
+  let phSlot: THREE.Group;
   {
     const p = LAYOUT.powerhouse;
     const cu = (p.u0 + p.u1) / 2;
@@ -345,11 +354,15 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
     for (let w = p.w0 + 4; w <= p.w1 - 4; w += 5) box(0.2, 12, 1.8, M.window, p.u0 - 0.12, top - 9, w, root);
     box(pu - 6, 1.6, 0.25, M.window, cu, YARD + 3, p.w1 + 0.12, root);
     for (const u of LAYOUT.beaconU) box(12, 6, 0.6, M.dark, u, 10, p.w1 + 0.4, root);
-    // 주변압기 (건물 상류측 부지)
+    phSlot = collectSlot(root, phStart, 'powerhouse');
+    // 주변압기 (건물 상류측 부지) — 그룹 원점 = 바닥 중심 (GLB transformer 로 교체)
     for (let k = 0; k < 4; k++) {
-      const u = LAYOUT.beaconU[k];
-      box(8, 7, 6, M.trafo, u, YARD + 3.5, p.w0 - 5, root);
-      for (let f = -3; f <= 3; f++) box(0.25, 5, 1.4, M.dark, u + f, YARD + 3.2, p.w0 - 8.6, root);
+      const t = new THREE.Group();
+      t.position.set(LAYOUT.beaconU[k], YARD, p.w0 - 5);
+      root.add(t);
+      box(8, 7, 6, M.trafo, 0, 3.5, 0, t);
+      for (let f = -3; f <= 3; f++) box(0.25, 5, 1.4, M.dark, f, 3.2, -3.6, t);
+      trafos.push(t);
     }
     for (const u of LAYOUT.beaconU) {
       const mat = new THREE.MeshStandardMaterial({ color: 0x22c55e, emissive: 0x22c55e, emissiveIntensity: 1.2 });
@@ -653,6 +666,34 @@ function createDamLayer(getData: () => PlantSnapshot | null): DamLayer {
       .multiply(new THREE.Matrix4().makeRotationX(Math.PI / 2));
   };
   updateModelMatrix();
+
+  // Blender 구조물 GLB: 댐 본체 · 발전소 건물 (실패하면 절차 모델 유지)
+  loadEquipment('site_structures.glb').then((lib) => {
+    if (!lib) return;
+    for (const [slot, name] of [[damSlot, 'chungju_dam'], [phSlot, 'chungju_powerhouse']] as const) {
+      const o = instantiate(lib, name);
+      if (o) replaceChildren(slot, o);
+    }
+    map?.triggerRepaint();
+  });
+
+  // Blender 설비 GLB: 레디얼 게이트 · 주변압기 (실패하면 절차 모델 유지)
+  loadEquipment('site_equipment.glb').then((lib) => {
+    if (!lib) return;
+    useOutdoorReflections(lib);
+    for (const gate of gates) {
+      const g = instantiate(lib, 'gate_chungju');
+      if (!g) break;
+      g.rotation.z = -Math.PI / 2; // 게이트 메쉬(원통 단면)의 z 회전을 되돌린다. 원점 = 트러니언 축
+      gate.add(g);
+      gate.material = HIDDEN; // 수문 높이 애니메이션·클릭 판정은 기존 메쉬로
+    }
+    for (const t of trafos) {
+      const g = instantiate(lib, 'transformer');
+      if (g) replaceChildren(t, g);
+    }
+    map?.triggerRepaint();
+  });
 
   return {
     id: 'chungju-dam-3d',
