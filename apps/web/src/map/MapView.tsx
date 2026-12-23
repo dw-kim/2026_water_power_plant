@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import maplibregl, { type StyleSpecification } from 'maplibre-gl';
+import maplibregl, { type FillExtrusionLayerSpecification, type StyleSpecification } from 'maplibre-gl';
 import 'maplibre-gl/dist/maplibre-gl.css';
 import { SITES, SITE_IDS, type SiteId } from '@hydro/shared';
 import type { CameraPreset, DamLayer, SiteMap } from './damFrame';
@@ -65,6 +65,8 @@ const style: StyleSpecification = {
       encoding: 'terrarium',
       attribution: 'Terrain: Mapzen / AWS Terrain Tiles',
     },
+    // 건물 외곽선·높이 (OpenStreetMap 기반 벡터 타일, 키 불필요). 출처 표시는 TileJSON에 포함
+    buildings: { type: 'vector', url: 'https://tiles.openfreemap.org/planet' },
   },
   layers: [
     { id: 'bg', type: 'background', paint: { 'background-color': '#0b1220' } },
@@ -94,6 +96,28 @@ interface Props {
 }
 
 const hitLayer = (id: SiteId) => `hit-${id}`;
+
+/** 주변 건물 입체 표시. 댐 클릭 영역과 겹치는 건물은 댐 3D 모델과 중복되므로 제외한다 */
+const buildingLayer: FillExtrusionLayerSpecification = {
+  id: 'buildings-3d',
+  type: 'fill-extrusion',
+  source: 'buildings',
+  'source-layer': 'building',
+  minzoom: 13,
+  filter: [
+    'all',
+    ['!=', ['get', 'hide_3d'], true],
+    ['>', ['distance', { type: 'MultiPolygon', coordinates: SITE_IDS.map((id) => [SITE_MAPS[id].hit]) }], 0],
+  ],
+  paint: {
+    // 높을수록 밝고 푸르게
+    'fill-extrusion-color': ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 5], 0, '#cfc8bc', 20, '#d5d8dc', 80, '#b4c6da'],
+    // 확대하면서 바닥에서 솟아오른다
+    'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 13, 0, 14, ['coalesce', ['get', 'render_height'], 5]],
+    'fill-extrusion-base': ['interpolate', ['linear'], ['zoom'], 13, 0, 14, ['coalesce', ['get', 'render_min_height'], 0]],
+    'fill-extrusion-opacity': 0.92,
+  },
+};
 
 export function MapView({ active, focus, onFocus, onEnter }: Props) {
   const el = useRef<HTMLDivElement>(null);
@@ -190,6 +214,9 @@ export function MapView({ active, focus, onFocus, onEnter }: Props) {
         lakeEls.current[id] = lake;
         new maplibregl.Marker({ element: lake }).setLngLat(P.geo.reservoirLabel).addTo(map);
       }
+      // 지형에 깔리는 레이어(클릭 영역) 위, 댐 모델 아래에 둔다
+      map.addLayer(buildingLayer);
+
       // 댐 모델 피킹 (호버·클릭): 3D 모델 메시와 화면 광선의 교차로 판정
       // 댐을 선택한 동안은 그 댐만 (다른 댐은 숨김 상태라 피킹하지 않음)
       const pickAt = (x: number, y: number): SiteId | null =>
